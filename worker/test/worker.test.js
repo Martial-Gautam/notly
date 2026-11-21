@@ -132,6 +132,7 @@ test("validate: clamps, caps and parses loosely", () => {
   assert.deepEqual(r.categories, [{ id: "a", confidence: 1 }, { id: "b", confidence: 0 }]);
   assert.equal(r.tags.length, 5);
   assert.equal(validate("no json here", ["a"]), null);
+  assert.equal(validate('{"categories":[{"id":"a","confidence":0.8},{"id":"a","confidence":0.8}]}', ["a"]).categories.length, 1);
 });
 
 test("safeEqual", () => {

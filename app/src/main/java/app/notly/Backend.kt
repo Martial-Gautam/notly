@@ -46,7 +46,9 @@ object Backend {
     /** Stored as an ai_votes row: [{"id":..,"confidence":..}] */
     fun parseVotes(json: String): List<Pair<String, Double>> = runCatching {
         val a = JSONArray(json)
+        // One vote per category: duplicates would compound by noisy-OR into a false "assigned".
         List(a.length()) { a.getJSONObject(it).let { o -> o.getString("id") to o.optDouble("confidence", 0.0) } }
+            .groupBy { it.first }.map { (id, v) -> id to v.maxOf { it.second } }
     }.getOrDefault(emptyList())
 
     enum class Outcome { DONE, SKIPPED, RETRY, FAILED }
@@ -61,15 +63,17 @@ object Backend {
         val item = app.db.items().get(id) ?: return Outcome.SKIPPED
         if (app.db.cats().forItem(id).any { it.source == "user" && it.state == "assigned" }) return Outcome.SKIPPED
         val contents = app.db.items().contents(id)
-        val text = (listOfNotNull(item.title, item.userHint?.let { "Hint: $it" }, item.originalText) +
+        fun job(status: String, err: String? = null) = ProcessingJob(id, "ai", status, attempt, err)
+        // An image's title may be its first OCR line: that must not leave the phone either.
+        val title = item.title.takeUnless { item.platform == "image" && contents.any { it.sourceType == "ocr" } }
+        val text = (listOfNotNull(title, item.userHint?.let { "Hint: $it" }, item.originalText) +
             contents.filter { it.sourceType in setOf("description", "caption") }.map { it.content })
             .joinToString("\n").take(AI_TEXT_CAP)
-        if (Classifier.stripUrls(text).isBlank()) return Outcome.SKIPPED
+        if (Classifier.stripUrls(text).isBlank()) { app.db.items().putJob(job("skipped")); return Outcome.SKIPPED }
         val tax = app.classifier.taxonomy
         val cats = JSONArray().apply {
             tax.cats.values.filter { it.id != Classifier.UNSORTED }.forEach { put(JSONObject().put("id", it.id).put("path", tax.path(it.id))) }
         }
-        fun job(status: String, err: String? = null) = ProcessingJob(id, "ai", status, attempt, err)
         return try {
             val r = call(c, "/classify", JSONObject().put("text", text).put("categories", cats))
             val votes = r.optJSONArray("categories") ?: JSONArray()
@@ -103,7 +107,9 @@ object Backend {
         val done = JSONArray()
         for (i in 0 until items.length()) {
             val o = items.getJSONObject(i)
-            Payload.save(c, Payload(o.getString("text"), if (o.isNull("title")) null else o.getString("title"), emptyList()), o.getString("source"))
+            // One bad row must not block the queue forever: it's logged and acknowledged like the rest.
+            runCatching { Payload.save(c, Payload(o.getString("text"), if (o.isNull("title")) null else o.getString("title"), emptyList()), o.getString("source")) }
+                .onFailure { Log.e("Notly", "inbox row ${o.opt("id")} not saved", it) }
             done.put(o.getLong("id"))
         }
         if (done.length() > 0) call(c, "/inbox/ack", JSONObject().put("ids", done))
@@ -143,7 +149,7 @@ class AiBacklogWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
 class InboxWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result = try {
         Backend.syncInbox(applicationContext); Result.success()
-    } catch (e: IOException) {
+    } catch (e: Exception) { // IOException, or a captive portal answering 200 with HTML
         if (runAttemptCount < 3) Result.retry() else Result.success()
     }
 }

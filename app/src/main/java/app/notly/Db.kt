@@ -186,7 +186,7 @@ interface ItemDao {
     /** Not yet filed and no successful AI vote. Failed votes are retried on later runs (e.g. after fixing the token). */
     @Query("""SELECT s.id FROM saved_items s WHERE s.deleted_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = s.id AND ic.state = 'assigned')
-              AND NOT EXISTS (SELECT 1 FROM processing_jobs j WHERE j.item_id = s.id AND j.stage = 'ai' AND j.status = 'done')
+              AND NOT EXISTS (SELECT 1 FROM processing_jobs j WHERE j.item_id = s.id AND j.stage = 'ai' AND j.status IN ('done', 'skipped'))
               ORDER BY s.updated_at DESC LIMIT :limit""")
     suspend fun aiBacklog(limit: Int): List<String>
 

@@ -141,8 +141,9 @@ export function validate(raw, allowedIds) {
   }
   if (!obj || typeof obj !== "object" || !Array.isArray(obj.categories)) return null;
   const allowed = new Set(allowedIds);
+  const seen = new Set();
   const categories = obj.categories
-    .filter((c) => c && allowed.has(c.id))
+    .filter((c) => c && allowed.has(c.id) && !seen.has(c.id) && seen.add(c.id)) // one vote per id
     .map((c) => ({ id: c.id, confidence: Math.min(1, Math.max(0, Number(c.confidence) || 0)) }))
     .slice(0, 2);
   const tags = (Array.isArray(obj.tags) ? obj.tags : []).filter((t) => typeof t === "string" && t.length <= 40).slice(0, 5);
