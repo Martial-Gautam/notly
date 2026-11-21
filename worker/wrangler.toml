@@ -1,0 +1,22 @@
+name = "notly"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "notly"
+database_id = "PASTE_ID_FROM_wrangler_d1_create"
+
+[vars]
+# Model names live here so a retired model is a one-line change.
+GROQ_MODEL = "openai/gpt-oss-20b"
+CF_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
+
+# Secrets (wrangler secret put NAME), never committed:
+#   APP_TOKEN    phone ↔ worker (classify, inbox)
+#   SAVE_TOKEN   bookmarklet, write-only
+#   GROQ_API_KEY
+#   TG_BOT_TOKEN, TG_SECRET (webhook header), TG_SETUP_CODE (claims the bot via /start <code>)

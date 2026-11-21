@@ -4,3 +4,8 @@ local.properties
 .idea/
 *.iml
 .remember/
+
+# worker
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars
