@@ -196,6 +196,36 @@ fun TriageScreen(queue: List<ItemRow>, onDone: () -> Unit) {
 }
 
 @Composable
+private fun WorkerSettings() {
+    val c = androidx.compose.ui.platform.LocalContext.current
+    var url by remember { mutableStateOf(Backend.url(c).orEmpty()) }
+    var token by remember { mutableStateOf(Backend.token(c).orEmpty()) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val valid = url.startsWith("https://") && token.isNotBlank()
+
+    Text("AI sorting and Telegram (optional)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Uses your own free Cloudflare Worker (see worker/README.md). Once it's set, each item's title, caption, " +
+            "description and hint go to your Worker and Groq for sorting. Screenshot text stays on the phone.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedTextField(url, { url = it; status = null }, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("Worker address") }, placeholder = { Text("https://notly.you.workers.dev") })
+    OutlinedTextField(token, { token = it; status = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("App token") })
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button({
+            Backend.save(c, url, token)
+            Backend.schedule(c)
+            status = "Saved. Checking…"
+            scope.launch { status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Backend.health(c) } }
+        }, enabled = valid) { Text("Save") }
+    }
+    if (url.isNotBlank() && !url.startsWith("https://")) Text("The address starts with https://", style = MaterialTheme.typography.bodySmall)
+    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+}
+
+@Composable
 fun SettingsScreen(totals: Pair<Int, Int>, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val c = androidx.compose.ui.platform.LocalContext.current
@@ -215,6 +245,9 @@ fun SettingsScreen(totals: Pair<Int, Int>, onBack: () -> Unit) {
         )
         OutlinedTextField(key, { key = it; saved = false }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("API key") })
         Button({ Settings.setYoutubeKey(c, key); saved = true }) { Text(if (saved) "Saved" else "Save") }
+
+        HorizontalDivider()
+        WorkerSettings()
 
         HorizontalDivider()
         Text("Sorting so far", style = MaterialTheme.typography.titleMedium)

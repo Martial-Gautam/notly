@@ -59,27 +59,24 @@ object Pipeline {
     }
 
     /** index (offline, makes it searchable now) → extract (network) → index again. */
+    /** index (offline: searchable now) → extract / OCR → AI vote (if a Worker is set) → index again. */
     fun enqueue(c: Context, id: String, platform: String) {
-        val wm = WorkManager.getInstance(c)
         val data = workDataOf("id" to id)
-        val index = OneTimeWorkRequestBuilder<IndexWorker>().setInputData(data).build()
-        if (platform == "image") { // OCR is on-device: no network constraint
-            val ocr = OneTimeWorkRequestBuilder<OcrWorker>().setInputData(data)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
-            val reindex = OneTimeWorkRequestBuilder<IndexWorker>().setInputData(data).build()
-            wm.beginUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index).then(ocr).then(reindex).enqueue()
-            return
+        val net = Constraints(requiredNetworkType = NetworkType.CONNECTED)
+        fun <W : androidx.work.ListenableWorker> step(cls: Class<W>, network: Boolean) = OneTimeWorkRequest.Builder(cls).setInputData(data)
+            .apply { if (network) setConstraints(net) }
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+        val steps = buildList {
+            when (platform) {
+                in NEEDS_FETCH -> add(step(ExtractWorker::class.java, true))
+                "image" -> add(step(OcrWorker::class.java, false)) // OCR is on-device
+            }
+            if (Backend.configured(c)) add(step(AiWorker::class.java, true))
         }
-        if (platform !in NEEDS_FETCH) {
-            wm.enqueueUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index)
-            return
-        }
-        val extract = OneTimeWorkRequestBuilder<ExtractWorker>().setInputData(data)
-            .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .build()
-        val reindex = OneTimeWorkRequestBuilder<IndexWorker>().setInputData(data).build()
-        wm.beginUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index).then(extract).then(reindex).enqueue()
+        val index = step(IndexWorker::class.java, false)
+        var chain = WorkManager.getInstance(c).beginUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index)
+        if (steps.isNotEmpty()) { steps.forEach { chain = chain.then(it) }; chain = chain.then(step(IndexWorker::class.java, false)) }
+        chain.enqueue()
     }
 
     fun reindex(c: Context, id: String) {
@@ -95,6 +92,7 @@ object Pipeline {
         dao.purgeDeleted(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30)).forEach { java.io.File(it).delete() }
         dao.pendingIds().forEach { id -> dao.get(id)?.let { enqueue(c, id, it.platform) } }
         dao.staleYoutubeApi(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(25)).forEach { enqueue(c, it, "youtube") }
+        Backend.schedule(c)
         WorkManager.getInstance(c).enqueueUniqueWork("reclassify", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<ReclassifyWorker>().build())
     }
 }

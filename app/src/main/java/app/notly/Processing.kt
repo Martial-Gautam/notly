@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit
 private const val MAX_BODY = 2L * 1024 * 1024
 private const val MAX_TEXT = 20_000
 private const val MAX_ATTEMPTS = 5
+private val EXTRACT_TYPES = listOf("title", "description", "article_text", "yt_category", "yt_tags", "yt_channel")
+private val SEARCH_TYPES = setOf("title", "description", "caption", "article_text", "ocr", "transcript")
 
 /** Workers never return failure(): that would cancel the re-index after it. Failures live in processing_jobs. */
 class IndexWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
@@ -86,7 +88,7 @@ object Indexer {
             cats.putItemTags(result.tags.map { (t, src) -> ItemTag(id, t, src) })
 
             val labels = cats.forItem(id).filter { it.state == "assigned" }.map { clf.taxonomy.path(it.categoryId) }
-            val body = (listOfNotNull(item.originalText, item.author, host) + contents.map { it.content } + labels + result.tags.map { it.first })
+            val body = (listOfNotNull(item.originalText, item.author, host) + contents.filter { it.sourceType in SEARCH_TYPES }.map { it.content } + labels + result.tags.map { it.first })
                 .joinToString("\n").take(MAX_TEXT)
             dao.replaceFts(ItemFts(id, item.title.orEmpty(), body, item.userHint.orEmpty()))
 
@@ -117,6 +119,8 @@ object Indexer {
             hint = item.userHint,
             ytCategoryId = byType["yt_category"]?.firstOrNull()?.content?.toIntOrNull(),
             ytTags = byType["yt_tags"]?.firstOrNull()?.content?.lines().orEmpty(),
+            aiVotes = byType["ai_votes"]?.firstOrNull()?.content?.let(Backend::parseVotes).orEmpty(),
+            aiTags = byType["ai_tags"]?.firstOrNull()?.content?.lines().orEmpty(),
             host = host(item), sourceKey = sourceKey(item, contents),
         )
     }
@@ -146,7 +150,7 @@ class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         return try {
             val e = if (item.platform == "youtube") Extract.youtube(item.canonicalKey.removePrefix("yt:"), Settings.youtubeKey(applicationContext)?.let { it to Settings.appIdentity(applicationContext) }) else Extract.web(url.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")) // cleartext is blocked on API 28+
             val now = System.currentTimeMillis()
-            dao.replaceContents(item.id, e.texts.map { (type, origin, text) ->
+            dao.replaceContents(item.id, EXTRACT_TYPES, e.texts.map { (type, origin, text) ->
                 ExtractedContent(UUID.randomUUID().toString(), item.id, type, text, origin = origin, fetchedAt = now)
             })
             dao.fillMeta(item.id, e.title, e.author, e.thumbnail)
@@ -178,7 +182,7 @@ class OcrWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             val image = InputImage.fromFilePath(applicationContext, android.net.Uri.fromFile(java.io.File(path)))
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             val text = try { Tasks.await(recognizer.process(image)).text.trim() } finally { recognizer.close() }
-            dao.replaceContents(item.id, listOfNotNull(text.ifEmpty { null }?.let {
+            dao.replaceContents(item.id, listOf("ocr"), listOfNotNull(text.ifEmpty { null }?.let {
                 ExtractedContent(UUID.randomUUID().toString(), item.id, "ocr", it.take(MAX_TEXT), origin = "mlkit", fetchedAt = System.currentTimeMillis())
             }))
             if (item.title == null) text.lineSequence().firstOrNull { it.isNotBlank() }?.let { dao.fillMeta(item.id, it.take(80), null, null) }

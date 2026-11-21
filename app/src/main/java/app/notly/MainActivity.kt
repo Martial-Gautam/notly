@@ -184,7 +184,7 @@ class MainActivity : ComponentActivity() {
             CategorySection(it.id)
             it.originalText?.takeIf { t -> t != it.originalUrl }?.let { t -> Section("Shared text", t) }
             // Provenance on every piece of text: where it came from, never presented as more than it is.
-            contents.filter { c -> c.sourceType !in setOf("yt_category", "yt_tags", "yt_channel") }.forEach { c -> Section("${c.sourceType.replace('_', ' ')} · from ${c.origin}", c.content.take(1500)) }
+            contents.filter { c -> c.sourceType !in setOf("yt_category", "yt_tags", "yt_channel", "ai_votes", "ai_tags") }.forEach { c -> Section("${c.sourceType.replace('_', ' ')} · from ${c.origin}", c.content.take(1500)) }
             OutlinedButton({ App.of(this@MainActivity).scope.launch { dao.setDeleted(it.id, System.currentTimeMillis()) }; onDeleted() }) { Text("Delete") }
         }
     }

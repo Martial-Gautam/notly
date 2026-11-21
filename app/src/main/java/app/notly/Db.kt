@@ -183,6 +183,13 @@ interface ItemDao {
     )
     fun search(match: String): Flow<List<ItemRow>>
 
+    /** Not yet filed and no successful AI vote. Failed votes are retried on later runs (e.g. after fixing the token). */
+    @Query("""SELECT s.id FROM saved_items s WHERE s.deleted_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = s.id AND ic.state = 'assigned')
+              AND NOT EXISTS (SELECT 1 FROM processing_jobs j WHERE j.item_id = s.id AND j.stage = 'ai' AND j.status = 'done')
+              ORDER BY s.updated_at DESC LIMIT :limit""")
+    suspend fun aiBacklog(limit: Int): List<String>
+
     @Query("SELECT id FROM saved_items WHERE classified_version < :version AND deleted_at IS NULL")
     suspend fun idsBelowVersion(version: Int): List<String>
 
@@ -236,15 +243,16 @@ interface ItemDao {
     @Query("SELECT * FROM extracted_content WHERE item_id = :id")
     fun observeContents(id: String): Flow<List<ExtractedContent>>
 
-    @Query("DELETE FROM extracted_content WHERE item_id = :id")
-    suspend fun clearContents(id: String)
+    @Query("DELETE FROM extracted_content WHERE item_id = :id AND source_type IN (:types)")
+    suspend fun clearContents(id: String, types: List<String>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertContents(rows: List<ExtractedContent>)
 
     @Transaction
-    suspend fun replaceContents(id: String, rows: List<ExtractedContent>) {
-        clearContents(id); insertContents(rows)
+    /** Each stage replaces only its own rows: an OCR or YouTube refresh must not wipe AI results, and so on. */
+    suspend fun replaceContents(id: String, types: List<String>, rows: List<ExtractedContent>) {
+        clearContents(id, types); insertContents(rows)
     }
 
     /** YouTube API terms: stored API data is refreshed (or deleted) within 30 days. */

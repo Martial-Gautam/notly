@@ -57,6 +57,8 @@ class Classifier(val taxonomy: Taxonomy, val lexicon: Lexicon) {
         val ytTags: List<String> = emptyList(),
         val host: String? = null,
         val sourceKey: String? = null,
+        val aiVotes: List<Pair<String, Double>> = emptyList(), // from the Worker (Groq / Workers AI)
+        val aiTags: List<String> = emptyList(),
     )
 
     data class Pick(val categoryId: String, val confidence: Double, val source: String, val state: String) // assigned | suggested
@@ -82,6 +84,8 @@ class Classifier(val taxonomy: Taxonomy, val lexicon: Lexicon) {
             if (s.ytCategoryId != null && s.ytCategoryId in c.youtube) vote(c.id, Vote(0.8, "yt_category", true))
             if (s.host != null && c.domains.any { s.host == it || s.host.endsWith(".$it") }) vote(c.id, Vote(0.9, "rule", true))
         }
+        // AI is a vote, not evidence: a confident guess on "wait for it 😂" must not auto-file it (acceptance #7).
+        s.aiVotes.filter { it.first in taxonomy.cats }.forEach { (cat, conf) -> vote(cat, Vote(conf.coerceIn(0.0, 1.0) * 0.85, "ai", false)) }
         s.sourceKey?.let { k -> rules[k]?.takeIf { it in taxonomy.cats }?.let { vote(it, Vote(0.9, "rule", true)) } }
 
         for ((cat, phrases) in lexicon.phrases) {
@@ -144,6 +148,7 @@ class Classifier(val taxonomy: Taxonomy, val lexicon: Lexicon) {
         s.hint?.takeIf { it.isNotBlank() }?.let { add(it, "user_hint") }
         hashtags.forEach { add(it, "hashtag") }
         s.ytTags.forEach { add(it, "yt_tags") }
+        s.aiTags.forEach { add(it, "ai") }
         return out.entries.take(5).map { it.key to it.value }
     }
 

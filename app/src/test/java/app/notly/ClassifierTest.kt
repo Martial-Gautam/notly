@@ -100,4 +100,26 @@ class ClassifierTest {
         assertTrue("recipe" in tags)
         assertTrue(tags.size <= 5)
     }
+
+    @Test fun aiVoteAloneOnThinTextIsOnlySuggested() {
+        // Acceptance #7: a confident AI guess is a vote, not evidence.
+        val r = clf.classify(Classifier.Signals(title = "wait for it 😂", aiVotes = listOf("ent.comedy" to 0.95)))
+        assertTrue(r.picks.isNotEmpty())
+        assertTrue(r.picks.none { it.state == "assigned" })
+        assertEquals("ai", r.picks.first().source)
+    }
+
+    @Test fun aiVoteWithEvidenceCanAssign() {
+        val s = Classifier.Signals(
+            title = "Two ingredient flatbread",
+            texts = listOf("Mix flour and yogurt into a soft dough, rest ten minutes, roll thin and cook on a hot pan until puffed and golden on both sides."),
+            aiVotes = listOf("food.recipes" to 0.9),
+        )
+        assertEquals("food.recipes", assigned(s).first())
+    }
+
+    @Test fun aiVoteWithUnknownIdIsIgnored() {
+        val r = clf.classify(Classifier.Signals(title = "wait for it", aiVotes = listOf("made.up" to 1.0)))
+        assertTrue(r.picks.isEmpty())
+    }
 }
