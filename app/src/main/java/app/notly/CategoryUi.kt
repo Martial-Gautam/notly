@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.room.withTransaction
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
 
@@ -51,7 +52,17 @@ object Corrections {
     const val SUGGEST_NO = "stat_suggest_no"
     const val FILED = "stat_filed"
 
+    // One transaction: a concurrent Indexer run can't slip between clear and put and leave stale auto rows.
     suspend fun file(c: Context, itemId: String, categoryId: String) {
+        val db = App.of(c).db
+        db.withTransaction {
+            if (db.items().get(itemId) == null) return@withTransaction // purged meanwhile
+            fileInTx(c, itemId, categoryId)
+        }
+        Pipeline.reindex(c, itemId)
+    }
+
+    private suspend fun fileInTx(c: Context, itemId: String, categoryId: String) {
         val db = App.of(c).db
         val rows = db.cats().forItem(itemId)
         val active = rows.filter { it.state != "rejected" }
@@ -63,14 +74,16 @@ object Corrections {
         db.cats().clearAllButRejected(itemId)
         db.cats().put(listOf(ItemCategory(itemId, categoryId, 1.0, "user", "assigned")))
         learnRule(c, itemId, categoryId)
-        Pipeline.reindex(c, itemId)
     }
 
     suspend fun reject(c: Context, itemId: String, categoryId: String) {
         val db = App.of(c).db
-        val row = db.cats().forItem(itemId).firstOrNull { it.categoryId == categoryId }
-        Settings.bump(c, if (row?.state == "assigned" && row.source != "user") AUTO_CHANGED else SUGGEST_NO)
-        db.cats().put(listOf(ItemCategory(itemId, categoryId, 1.0, "user", "rejected")))
+        db.withTransaction {
+            if (db.items().get(itemId) == null) return@withTransaction
+            val row = db.cats().forItem(itemId).firstOrNull { it.categoryId == categoryId }
+            Settings.bump(c, if (row?.state == "assigned" && row.source != "user") AUTO_CHANGED else SUGGEST_NO)
+            db.cats().put(listOf(ItemCategory(itemId, categoryId, 1.0, "user", "rejected")))
+        }
         Pipeline.reindex(c, itemId) // may come back with the next-best suggestion
     }
 

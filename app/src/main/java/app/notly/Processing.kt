@@ -2,6 +2,10 @@ package app.notly
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -32,7 +36,10 @@ class IndexWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
 class ReclassifyWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result {
         val app = App.of(applicationContext)
-        app.db.items().idsBelowVersion(app.classifier.lexicon.version).forEach { Indexer.run(applicationContext, it) }
+        app.db.items().idsBelowVersion(app.classifier.lexicon.version).forEach { id ->
+            // One bad item must not starve the rest.
+            runCatching { Indexer.run(applicationContext, id) }.onFailure { android.util.Log.e("Notly", "reclassify $id failed", it) }
+        }
         return Result.success()
     }
 }
@@ -40,9 +47,12 @@ class ReclassifyWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) 
 object Indexer {
     private val NO_RULE_HOSTS = setOf("youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com", "reddit.com", "medium.com", "t.co", "bit.ly", "linkedin.com", "facebook.com")
 
-    /** YouTube: the channel, never the host (three Music corrections must not send all of YouTube to Music). */
-    fun sourceKey(item: SavedItem): String? = when (item.platform) {
-        "youtube" -> item.author?.lowercase()?.let { "yt:$it" }
+    /**
+     * YouTube: the channel's identity (API channelId or oEmbed author_url), never the host or display name:
+     * three Music corrections must not send all of YouTube, or every channel called "Music", to Music.
+     */
+    fun sourceKey(item: SavedItem, contents: List<ExtractedContent>): String? = when (item.platform) {
+        "youtube" -> contents.firstOrNull { it.sourceType == "yt_channel" }?.content?.let { "yt:$it" }
         "web" -> host(item)?.takeIf { it !in NO_RULE_HOSTS }?.let { "host:$it" }
         else -> null
     }
@@ -62,7 +72,7 @@ object Indexer {
             val item = dao.get(id) ?: return@withTransaction
             val contents = dao.contents(id)
             val host = host(item)
-            val key = sourceKey(item)
+            val key = sourceKey(item, contents)
             val signals = signals(item, contents)
             val rows = cats.forItem(id)
             val result = clf.classify(signals, cats.ruleRows().associate { it.pattern to it.categoryId },
@@ -87,7 +97,12 @@ object Indexer {
                     "done" -> "ready"
                     else -> "partial"
                 }
-                else -> "partial" // instagram (URL only) and images until OCR runs
+                "image" -> when (dao.job(id, "ocr")?.status) {
+                    null, "retrying" -> "saved"
+                    "done" -> "ready"
+                    else -> "partial"
+                }
+                else -> "partial" // instagram: URL only
             }
             if (status != item.status) dao.setStatus(id, status)
             dao.setClassified(id, clf.lexicon.version, key)
@@ -102,7 +117,7 @@ object Indexer {
             hint = item.userHint,
             ytCategoryId = byType["yt_category"]?.firstOrNull()?.content?.toIntOrNull(),
             ytTags = byType["yt_tags"]?.firstOrNull()?.content?.lines().orEmpty(),
-            host = host(item), sourceKey = sourceKey(item),
+            host = host(item), sourceKey = sourceKey(item, contents),
         )
     }
 
@@ -152,6 +167,33 @@ class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     }
 }
 
+/** On-device text recognition for shared screenshots. Model comes from Play Services; until it has downloaded, process() fails and we retry. */
+class OcrWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result {
+        val dao = App.of(applicationContext).db.items()
+        val item = dao.get(inputData.getString("id")!!) ?: return Result.success()
+        val path = item.thumbnailLocalPath ?: return Result.success()
+        val attempt = runAttemptCount + 1
+        return try {
+            val image = InputImage.fromFilePath(applicationContext, android.net.Uri.fromFile(java.io.File(path)))
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val text = try { Tasks.await(recognizer.process(image)).text.trim() } finally { recognizer.close() }
+            dao.replaceContents(item.id, listOfNotNull(text.ifEmpty { null }?.let {
+                ExtractedContent(UUID.randomUUID().toString(), item.id, "ocr", it.take(MAX_TEXT), origin = "mlkit", fetchedAt = System.currentTimeMillis())
+            }))
+            if (item.title == null) text.lineSequence().firstOrNull { it.isNotBlank() }?.let { dao.fillMeta(item.id, it.take(80), null, null) }
+            dao.putJob(ProcessingJob(item.id, "ocr", "done", attempt))
+            Result.success()
+        } catch (e: java.io.FileNotFoundException) {
+            dao.putJob(ProcessingJob(item.id, "ocr", "failed", attempt, e.toString())); Result.success()
+        } catch (e: Exception) {
+            val retry = attempt < MAX_ATTEMPTS
+            dao.putJob(ProcessingJob(item.id, "ocr", if (retry) "retrying" else "failed", attempt, e.toString()))
+            if (retry) Result.retry() else Result.success()
+        }
+    }
+}
+
 class HttpError(val code: Int) : IOException("HTTP $code")
 
 object Extract {
@@ -187,6 +229,7 @@ object Extract {
                     title?.let { Triple("title", "youtube_api", it) },
                     sn.optString("description").ifBlank { null }?.let { Triple("description", "youtube_api", it.take(MAX_TEXT)) },
                     sn.optString("categoryId").ifBlank { null }?.let { Triple("yt_category", "youtube_api", it) },
+                    sn.optString("channelId").ifBlank { null }?.let { Triple("yt_channel", "youtube_api", it) },
                     tags.takeIf { it.isNotEmpty() }?.let { Triple("yt_tags", "youtube_api", it.joinToString("\n")) },
                 ))
             } catch (e: HttpError) {
@@ -205,7 +248,11 @@ object Extract {
         val title = j.optString("title").ifBlank { null }
         return Result(title, j.optString("author_name").ifBlank { null },
             "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-            listOfNotNull(title?.let { Triple("title", "oembed", it) }))
+            listOfNotNull(
+                title?.let { Triple("title", "oembed", it) },
+                // author_url is the channel page (/@handle or /channel/ID): stable identity without a key.
+                j.optString("author_url").ifBlank { null }?.let { Triple("yt_channel", "oembed", it.substringAfter("youtube.com/").lowercase()) },
+            ))
     }
 
     /** JSON-LD → main text → OpenGraph, HTML only, 2 MB cap. */

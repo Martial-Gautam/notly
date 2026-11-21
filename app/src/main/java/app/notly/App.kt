@@ -63,6 +63,13 @@ object Pipeline {
         val wm = WorkManager.getInstance(c)
         val data = workDataOf("id" to id)
         val index = OneTimeWorkRequestBuilder<IndexWorker>().setInputData(data).build()
+        if (platform == "image") { // OCR is on-device: no network constraint
+            val ocr = OneTimeWorkRequestBuilder<OcrWorker>().setInputData(data)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
+            val reindex = OneTimeWorkRequestBuilder<IndexWorker>().setInputData(data).build()
+            wm.beginUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index).then(ocr).then(reindex).enqueue()
+            return
+        }
         if (platform !in NEEDS_FETCH) {
             wm.enqueueUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index)
             return

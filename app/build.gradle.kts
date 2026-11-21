@@ -45,6 +45,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jsoup:jsoup:1.22.2")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2") // model via Play Services: +~0 MB vs ~45 MB bundled
 
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.compose.material3:material3")

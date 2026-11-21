@@ -6,6 +6,8 @@
     <application
         android:name=".App"
         android:label="Notly"
+        android:dataExtractionRules="@xml/backup_rules"
+        android:fullBackupContent="@xml/backup_rules_legacy"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity
@@ -38,5 +40,18 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- Ask Play Services to fetch the OCR model at install, so the first screenshot doesn't wait. -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />
+
+        <service
+            android:name=".SaveCopiedTile"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_save"
+            android:label="Save copied"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
