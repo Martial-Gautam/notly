@@ -1,0 +1,68 @@
+{
+  "_note": "Top-level list is fixed. Ids are permanent (items reference ids, not names), so rename freely but never reuse an id. Max depth 3. youtube: YouTube categoryId priors. domains: starter source rules.",
+  "version": 1,
+  "categories": [
+    { "id": "tech", "name": "Technology", "youtube": [28], "children": [
+      { "id": "tech.ai", "name": "Artificial Intelligence", "children": [
+        { "id": "tech.ai.ml", "name": "Machine Learning" },
+        { "id": "tech.ai.tools", "name": "AI Tools" }
+      ]},
+      { "id": "tech.dev", "name": "Software Development", "domains": ["github.com", "stackoverflow.com", "dev.to"] },
+      { "id": "tech.gadgets", "name": "Gadgets & Phones" },
+      { "id": "tech.security", "name": "Cybersecurity" }
+    ]},
+    { "id": "ent", "name": "Entertainment & Arts", "youtube": [1, 24], "children": [
+      { "id": "ent.movies", "name": "Movies", "domains": ["imdb.com", "letterboxd.com"] },
+      { "id": "ent.tv", "name": "TV & Series" },
+      { "id": "ent.music", "name": "Music", "youtube": [10], "domains": ["open.spotify.com", "music.apple.com"] },
+      { "id": "ent.comedy", "name": "Comedy & Memes", "youtube": [23] },
+      { "id": "ent.gaming", "name": "Gaming", "youtube": [20] },
+      { "id": "ent.art", "name": "Art & Design", "domains": ["behance.net", "dribbble.com"] }
+    ]},
+    { "id": "learn", "name": "Learning & Career", "youtube": [27], "children": [
+      { "id": "learn.languages", "name": "Languages" },
+      { "id": "learn.exams", "name": "Exams & Courses" },
+      { "id": "learn.career", "name": "Career & Jobs", "domains": ["linkedin.com"] },
+      { "id": "learn.productivity", "name": "Productivity" }
+    ]},
+    { "id": "food", "name": "Food & Cooking", "children": [
+      { "id": "food.recipes", "name": "Recipes" },
+      { "id": "food.baking", "name": "Baking" },
+      { "id": "food.places", "name": "Restaurants & Street Food" },
+      { "id": "food.drinks", "name": "Drinks" }
+    ]},
+    { "id": "money", "name": "Money & Business", "children": [
+      { "id": "money.investing", "name": "Investing & Markets" },
+      { "id": "money.personal", "name": "Personal Finance" },
+      { "id": "money.startups", "name": "Startups" },
+      { "id": "money.marketing", "name": "Marketing" }
+    ]},
+    { "id": "news", "name": "News & Politics", "youtube": [25] },
+    { "id": "health", "name": "Health & Fitness", "children": [
+      { "id": "health.workouts", "name": "Workouts" },
+      { "id": "health.nutrition", "name": "Nutrition" },
+      { "id": "health.mind", "name": "Mental Health" },
+      { "id": "health.yoga", "name": "Yoga" }
+    ]},
+    { "id": "science", "name": "Science", "domains": ["arxiv.org", "nature.com"], "children": [
+      { "id": "science.space", "name": "Space" },
+      { "id": "science.nature", "name": "Nature & Environment" },
+      { "id": "science.history", "name": "History" }
+    ]},
+    { "id": "sports", "name": "Sports", "youtube": [17], "children": [
+      { "id": "sports.cricket", "name": "Cricket" },
+      { "id": "sports.football", "name": "Football" }
+    ]},
+    { "id": "travel", "name": "Travel & Places", "youtube": [19, 2] },
+    { "id": "shop", "name": "Shopping & Style", "domains": ["amazon.in", "flipkart.com", "myntra.com"], "children": [
+      { "id": "shop.fashion", "name": "Fashion" },
+      { "id": "shop.beauty", "name": "Beauty & Grooming" },
+      { "id": "shop.home", "name": "Home & Decor" }
+    ]},
+    { "id": "personal", "name": "Personal", "children": [
+      { "id": "personal.ideas", "name": "Ideas" },
+      { "id": "personal.family", "name": "Family & Friends" }
+    ]},
+    { "id": "unsorted", "name": "Unsorted" }
+  ]
+}
