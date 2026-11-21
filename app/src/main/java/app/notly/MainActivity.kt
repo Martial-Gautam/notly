@@ -54,14 +54,21 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Root() {
         var openId by rememberSaveable { mutableStateOf<String?>(null) }
+        var screen by rememberSaveable { mutableStateOf("library") } // library | triage | settings
         val snackbar = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
         val dao = App.of(this).db.items()
+        val all by remember { dao.all() }.collectAsStateWithLifecycle(emptyList())
+        val toSort = all.filter { it.catState != "assigned" }
 
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { pad ->
             Box(Modifier.padding(pad)) {
                 val id = openId
-                if (id == null) Library(onOpen = { openId = it })
+                if (id == null) when (screen) {
+                    "triage" -> TriageScreen(toSort, onDone = { screen = "library" })
+                    "settings" -> SettingsScreen(all.size to (all.size - toSort.size), onBack = { screen = "library" })
+                    else -> Library(toSort.size, onOpen = { openId = it }, onTriage = { screen = "triage" }, onSettings = { screen = "settings" })
+                }
                 else Detail(id, onBack = { openId = null }, onDeleted = {
                     openId = null
                     scope.launch {
@@ -74,22 +81,43 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Library(onOpen: (String) -> Unit) {
+    private fun Library(toSortCount: Int, onOpen: (String) -> Unit, onTriage: () -> Unit, onSettings: () -> Unit) {
         val dao = App.of(this).db.items()
+        val tax = App.of(this).classifier.taxonomy
         var query by rememberSaveable { mutableStateOf("") }
         var platform by rememberSaveable { mutableStateOf<String?>(null) }
+        var category by rememberSaveable { mutableStateOf<String?>(null) } // top-level id, or "unsorted"
         val match = ftsQuery(query)
         val items by remember(match) { if (match == null) dao.all() else dao.search(match) }.collectAsStateWithLifecycle(emptyList())
-        val shown = items.filter { platform == null || it.platform == platform }
+        val shown = items.filter { row ->
+            (platform == null || row.item.platform == platform) && when (category) {
+                null -> true
+                Classifier.UNSORTED -> row.catState != "assigned"
+                else -> row.catState == "assigned" && row.catId?.let(tax::top) == category
+            }
+        }
 
         Column(Modifier.fillMaxSize()) {
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth().padding(16.dp, 8.dp),
-                placeholder = { Text("Search your library") }, singleLine = true,
-            )
+            Row(Modifier.padding(16.dp, 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                OutlinedTextField(query, { query = it }, Modifier.weight(1f), placeholder = { Text("Search your library") }, singleLine = true)
+                TextButton(onSettings) { Text("Settings") }
+            }
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(null, "youtube", "instagram", "web", "text", "image")) { p ->
                     FilterChip(platform == p, { platform = p }, { Text(p?.let(::platformLabel) ?: "All") })
+                }
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf<String?>(null) + tax.cats.values.filter { it.parent == null }.map { it.id }) { id ->
+                    FilterChip(category == id, { category = if (category == id) null else id }, { Text(id?.let { tax.cats[it]?.name } ?: "Any category") })
+                }
+            }
+            if (toSortCount > 0 && query.isBlank()) {
+                Card(Modifier.fillMaxWidth().padding(16.dp, 8.dp)) {
+                    Row(Modifier.padding(start = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("$toSortCount items to sort. Sort them in 30 seconds?", Modifier.weight(1f))
+                        TextButton(onTriage) { Text("Start") }
+                    }
                 }
             }
             copiedLink.value?.let { url ->
@@ -112,11 +140,13 @@ class MainActivity : ComponentActivity() {
                 )
             }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(shown, key = { it.id }) { item ->
+                items(shown, key = { it.item.id }) { row ->
+                    val item = row.item
+                    val cat = row.catId?.let { tax.cats[it]?.name }?.let { if (row.catState == "suggested") "$it?" else it }
                     ListItem(
                         headlineContent = { Text(displayTitle(item), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {
-                            Text(listOfNotNull(platformLabel(item.platform), item.author, item.userHint?.let { "“$it”" },
+                            Text(listOfNotNull(cat, platformLabel(item.platform), item.author, item.userHint?.let { "“$it”" },
                                 DateUtils.getRelativeTimeSpanString(item.updatedAt).toString()).joinToString(" · "), maxLines = 1)
                         },
                         modifier = Modifier.clickable { onOpen(item.id) },
@@ -151,9 +181,10 @@ class MainActivity : ComponentActivity() {
                 val c = applicationContext
                 scope.launch { dao.setHint(it.id, hint.trim().ifEmpty { null }, System.currentTimeMillis()); Pipeline.reindex(c, it.id) }
             }) { Text("Save") }
+            CategorySection(it.id)
             it.originalText?.takeIf { t -> t != it.originalUrl }?.let { t -> Section("Shared text", t) }
             // Provenance on every piece of text: where it came from, never presented as more than it is.
-            contents.forEach { c -> Section("${c.sourceType.replace('_', ' ')} · from ${c.origin}", c.content.take(1500)) }
+            contents.filter { c -> c.sourceType !in setOf("yt_category", "yt_tags") }.forEach { c -> Section("${c.sourceType.replace('_', ' ')} · from ${c.origin}", c.content.take(1500)) }
             OutlinedButton({ App.of(this@MainActivity).scope.launch { dao.setDeleted(it.id, System.currentTimeMillis()) }; onDeleted() }) { Text("Delete") }
         }
     }

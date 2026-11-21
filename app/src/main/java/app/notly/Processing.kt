@@ -1,6 +1,7 @@
 package app.notly
 
 import android.content.Context
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -22,26 +23,101 @@ private const val MAX_ATTEMPTS = 5
 /** Workers never return failure(): that would cancel the re-index after it. Failures live in processing_jobs. */
 class IndexWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result {
-        val dao = App.of(applicationContext).db.items()
-        val item = dao.get(inputData.getString("id")!!) ?: return Result.success()
-        val contents = dao.contents(item.id)
-        val host = item.originalUrl?.let { runCatching { URI(it).host }.getOrNull() }
-        val body = (listOfNotNull(item.originalText, item.author, host) + contents.map { it.content })
-            .joinToString("\n").take(MAX_TEXT)
-        dao.replaceFts(ItemFts(item.id, item.title.orEmpty(), body, item.userHint.orEmpty()))
-
-        val status = when (item.platform) {
-            "text" -> "ready"
-            "youtube", "web" -> when (dao.job(item.id, "extract")?.status) {
-                null -> "saved"
-                "done" -> "ready"
-                else -> "partial"
-            }
-            else -> "partial" // instagram (URL only) and images (OCR is Phase 2)
-        }
-        if (status != item.status) dao.setStatus(item.id, status)
+        Indexer.run(applicationContext, inputData.getString("id")!!)
         return Result.success()
     }
+}
+
+/** Reclassifies every item below the current lexicon version (Phase 1 items, or after a lexicon edit). */
+class ReclassifyWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result {
+        val app = App.of(applicationContext)
+        app.db.items().idsBelowVersion(app.classifier.lexicon.version).forEach { Indexer.run(applicationContext, it) }
+        return Result.success()
+    }
+}
+
+object Indexer {
+    private val NO_RULE_HOSTS = setOf("youtube.com", "youtu.be", "instagram.com", "x.com", "twitter.com", "reddit.com", "medium.com", "t.co", "bit.ly", "linkedin.com", "facebook.com")
+
+    /** YouTube: the channel, never the host (three Music corrections must not send all of YouTube to Music). */
+    fun sourceKey(item: SavedItem): String? = when (item.platform) {
+        "youtube" -> item.author?.lowercase()?.let { "yt:$it" }
+        "web" -> host(item)?.takeIf { it !in NO_RULE_HOSTS }?.let { "host:$it" }
+        else -> null
+    }
+
+    private fun host(item: SavedItem) = item.originalUrl?.let { runCatching { URI(it).host }.getOrNull() }?.lowercase()?.removePrefix("www.")
+
+    /**
+     * Classify + tag + FTS in one transaction that reads current rows inside it, so two concurrent runs for
+     * one item serialize and a hint saved meanwhile is never indexed stale. User-assigned rows are never touched.
+     */
+    suspend fun run(c: Context, id: String) {
+        val app = App.of(c)
+        val dao = app.db.items()
+        val cats = app.db.cats()
+        val clf = app.classifier
+        app.db.withTransaction {
+            val item = dao.get(id) ?: return@withTransaction
+            val contents = dao.contents(id)
+            val host = host(item)
+            val key = sourceKey(item)
+            val signals = signals(item, contents)
+            val rows = cats.forItem(id)
+            val result = clf.classify(signals, cats.ruleRows().associate { it.pattern to it.categoryId },
+                rows.filter { it.state == "rejected" }.map { it.categoryId }.toSet())
+            if (rows.none { it.source == "user" && it.state == "assigned" }) {
+                cats.clearAuto(id)
+                cats.put(result.picks.map { ItemCategory(id, it.categoryId, it.confidence, it.source, it.state) })
+            }
+            cats.clearAutoTags(id)
+            result.tags.forEach { (t, _) -> cats.putTag(Tag(t, t)) }
+            cats.putItemTags(result.tags.map { (t, src) -> ItemTag(id, t, src) })
+
+            val labels = cats.forItem(id).filter { it.state == "assigned" }.map { clf.taxonomy.path(it.categoryId) }
+            val body = (listOfNotNull(item.originalText, item.author, host) + contents.map { it.content } + labels + result.tags.map { it.first })
+                .joinToString("\n").take(MAX_TEXT)
+            dao.replaceFts(ItemFts(id, item.title.orEmpty(), body, item.userHint.orEmpty()))
+
+            val status = when (item.platform) {
+                "text" -> "ready"
+                "youtube", "web" -> when (dao.job(id, "extract")?.status) {
+                    null -> "saved"
+                    "done" -> "ready"
+                    else -> "partial"
+                }
+                else -> "partial" // instagram (URL only) and images until OCR runs
+            }
+            if (status != item.status) dao.setStatus(id, status)
+            dao.setClassified(id, clf.lexicon.version, key)
+        }
+    }
+
+    private fun signals(item: SavedItem, contents: List<ExtractedContent>): Classifier.Signals {
+        val byType = contents.groupBy { it.sourceType }
+        return Classifier.Signals(
+            title = item.title,
+            texts = listOfNotNull(item.originalText) + contents.filter { it.sourceType in TEXT_TYPES }.map { it.content },
+            hint = item.userHint,
+            ytCategoryId = byType["yt_category"]?.firstOrNull()?.content?.toIntOrNull(),
+            ytTags = byType["yt_tags"]?.firstOrNull()?.content?.lines().orEmpty(),
+            host = host(item), sourceKey = sourceKey(item),
+        )
+    }
+
+    /** Up to 3 choices for triage: the stored suggestion first, then the best-scoring top levels. */
+    suspend fun suggestions(c: Context, id: String): List<String> {
+        val app = App.of(c)
+        val item = app.db.items().get(id) ?: return emptyList()
+        val rows = app.db.cats().forItem(id)
+        val r = app.classifier.classify(signals(item, app.db.items().contents(id)),
+            app.db.cats().ruleRows().associate { it.pattern to it.categoryId }, rows.filter { it.state == "rejected" }.map { it.categoryId }.toSet())
+        return (rows.filter { it.state == "suggested" }.map { it.categoryId } + r.picks.map { it.categoryId } + r.ranked.map { it.first })
+            .distinctBy { app.classifier.taxonomy.top(it) }.take(3)
+    }
+
+    private val TEXT_TYPES = setOf("description", "caption", "article_text", "ocr", "transcript")
 }
 
 class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
@@ -53,7 +129,7 @@ class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         fun job(status: String, err: String? = null) = ProcessingJob(item.id, "extract", status, attempt, err)
 
         return try {
-            val e = if (item.platform == "youtube") Extract.youtube(item.canonicalKey.removePrefix("yt:")) else Extract.web(url.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")) // cleartext is blocked on API 28+
+            val e = if (item.platform == "youtube") Extract.youtube(item.canonicalKey.removePrefix("yt:"), Settings.youtubeKey(applicationContext)?.let { it to Settings.appIdentity(applicationContext) }) else Extract.web(url.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")) // cleartext is blocked on API 28+
             val now = System.currentTimeMillis()
             dao.replaceContents(item.id, e.texts.map { (type, origin, text) ->
                 ExtractedContent(UUID.randomUUID().toString(), item.id, type, text, origin = origin, fetchedAt = now)
@@ -84,10 +160,40 @@ object Extract {
 
     private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
 
-    private fun get(url: String): okhttp3.Response {
-        val r = http.newCall(Request.Builder().url(url).header("User-Agent", "Notly/0.1 (personal link library)").build()).execute()
+    private fun get(url: String, headers: Map<String, String> = emptyMap()): okhttp3.Response {
+        val req = Request.Builder().url(url).header("User-Agent", "Notly/0.2 (personal link library)")
+        headers.forEach { (k, v) -> req.header(k, v) }
+        val r = http.newCall(req.build()).execute()
         if (!r.isSuccessful) { r.close(); throw HttpError(r.code) }
         return r
+    }
+
+    /**
+     * With the user's own key: videos.list (1 quota unit) adds description, tags and YouTube's categoryId.
+     * The key is restricted to this app, so Google needs the package and signing-cert headers.
+     * A bad key or spent quota (400/403) falls back to keyless oEmbed instead of failing the item.
+     */
+    fun youtube(videoId: String, key: Pair<String, Pair<String, String>>?): Result {
+        if (key != null) {
+            val (apiKey, ident) = key
+            val url = "https://www.googleapis.com/youtube/v3/videos".toHttpUrl().newBuilder()
+                .addQueryParameter("part", "snippet").addQueryParameter("id", videoId).addQueryParameter("key", apiKey).build().toString()
+            try {
+                val j = get(url, mapOf("X-Android-Package" to ident.first, "X-Android-Cert" to ident.second)).use { JSONObject(it.body!!.string()) }
+                val sn = j.optJSONArray("items")?.optJSONObject(0)?.optJSONObject("snippet") ?: throw HttpError(404) // private or deleted
+                val title = sn.optString("title").ifBlank { null }
+                val tags = sn.optJSONArray("tags")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
+                return Result(title, sn.optString("channelTitle").ifBlank { null }, "https://i.ytimg.com/vi/$videoId/hqdefault.jpg", listOfNotNull(
+                    title?.let { Triple("title", "youtube_api", it) },
+                    sn.optString("description").ifBlank { null }?.let { Triple("description", "youtube_api", it.take(MAX_TEXT)) },
+                    sn.optString("categoryId").ifBlank { null }?.let { Triple("yt_category", "youtube_api", it) },
+                    tags.takeIf { it.isNotEmpty() }?.let { Triple("yt_tags", "youtube_api", it.joinToString("\n")) },
+                ))
+            } catch (e: HttpError) {
+                if (e.code != 400 && e.code != 403) throw e
+            }
+        }
+        return youtube(videoId)
     }
 
     /** Keyless oEmbed: title, channel, thumbnail. Thumbnail link is stable, so store the link, not the image. */
