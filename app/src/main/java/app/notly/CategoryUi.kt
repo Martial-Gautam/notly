@@ -1,8 +1,8 @@
 package app.notly
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,29 +20,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.withTransaction
 import kotlinx.coroutines.launch
-import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 object Settings {
     private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    // ponytail: plain app-private prefs, not EncryptedSharedPreferences (deprecated, and breaks on backup restore).
-    // The key is restricted to this app's package + signing cert, so a leaked copy is of little use.
-    fun youtubeKey(c: Context) = prefs(c).getString("youtube_key", null)?.ifBlank { null }
-    fun setYoutubeKey(c: Context, k: String) = prefs(c).edit().putString("youtube_key", k.trim()).apply()
-
     fun count(c: Context, k: String) = prefs(c).getInt(k, 0)
     fun bump(c: Context, k: String) = prefs(c).edit().putInt(k, count(c, k) + 1).apply()
-
-    /** Package name + signing-cert SHA-1, as Google's Android key restriction expects. */
-    fun appIdentity(c: Context): Pair<String, String> {
-        val pm = c.packageManager
-        @Suppress("DEPRECATION")
-        val sig = if (Build.VERSION.SDK_INT >= 28)
-            pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners?.firstOrNull()
-        else pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNATURES).signatures?.firstOrNull()
-        val sha1 = sig?.toByteArray()?.let { MessageDigest.getInstance("SHA-1").digest(it).joinToString("") { b -> "%02X".format(b) } }.orEmpty()
-        return c.packageName to sha1
-    }
 }
 
 /** A user's decision is stored as source=user, confidence 1.0, and automation never overwrites it. */
@@ -196,32 +181,49 @@ fun TriageScreen(queue: List<ItemRow>, onDone: () -> Unit) {
 }
 
 @Composable
-private fun WorkerSettings() {
+private fun ServerSettings() {
     val c = androidx.compose.ui.platform.LocalContext.current
-    var url by remember { mutableStateOf(Backend.url(c).orEmpty()) }
-    var token by remember { mutableStateOf(Backend.token(c).orEmpty()) }
-    var status by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val valid = url.startsWith("https://") && token.isNotBlank()
+    var ai by remember { mutableStateOf(Backend.aiOn(c)) }
+    var status by remember { mutableStateOf<String?>(null) }
+    fun attempt(block: suspend () -> Unit) = scope.launch {
+        status = null
+        runCatching { block() }.onFailure { status = "Notly's server is busy. Try again in a moment." }
+    }
 
-    Text("AI sorting and Telegram (optional)", style = MaterialTheme.typography.titleMedium)
+    Text("AI sorting", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            "Sends each item's title, caption, description and your hint to Notly's server and Groq to help sort it. " +
+                "Screenshot text stays on your phone.",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+        )
+        Switch(ai, { ai = it; Backend.setAiOn(c, it); Backend.schedule(c) })
+    }
+
+    HorizontalDivider()
+    Text("Save from Telegram", style = MaterialTheme.typography.titleMedium)
+    Text("Send or forward links to Notly's Telegram bot and they appear here.", style = MaterialTheme.typography.bodySmall)
+    Button({
+        attempt {
+            val link = withContext(Dispatchers.IO) { Backend.telegramLink(c) }
+            c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        }
+    }) { Text("Connect Telegram") }
+
+    HorizontalDivider()
+    Text("Save from your computer", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Uses your own free Cloudflare Worker (see worker/README.md). Once it's set, each item's title, caption, " +
-            "description and hint go to your Worker and Groq for sorting. Screenshot text stays on the phone.",
+        "Send yourself this bookmarklet, then add it as a bookmark in your computer's browser with the text as its address. " +
+            "Clicking it saves the page you're on.",
         style = MaterialTheme.typography.bodySmall,
     )
-    OutlinedTextField(url, { url = it; status = null }, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text("Worker address") }, placeholder = { Text("https://notly.you.workers.dev") })
-    OutlinedTextField(token, { token = it; status = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("App token") })
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button({
-            Backend.save(c, url, token)
-            Backend.schedule(c)
-            status = "Saved. Checking…"
-            scope.launch { status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Backend.health(c) } }
-        }, enabled = valid) { Text("Save") }
-    }
-    if (url.isNotBlank() && !url.startsWith("https://")) Text("The address starts with https://", style = MaterialTheme.typography.bodySmall)
+    Button({
+        attempt {
+            val code = withContext(Dispatchers.IO) { Backend.bookmarklet(c) }
+            c.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code), null))
+        }
+    }) { Text("Share") }
     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
 }
 
@@ -229,27 +231,16 @@ private fun WorkerSettings() {
 fun SettingsScreen(totals: Pair<Int, Int>, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val c = androidx.compose.ui.platform.LocalContext.current
-    var key by remember { mutableStateOf(Settings.youtubeKey(c).orEmpty()) }
-    var saved by remember { mutableStateOf(false) }
     val (total, filed) = totals
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         TextButton(onBack) { Text("Back") }
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
 
-        Text("YouTube Data API key (optional)", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Adds video descriptions, tags and YouTube's own category, so videos sort far better. " +
-                "Restrict the key to Android app ${c.packageName} with this SHA-1: ${Settings.appIdentity(c).second.chunked(2).joinToString(":")}",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        OutlinedTextField(key, { key = it; saved = false }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("API key") })
-        Button({ Settings.setYoutubeKey(c, key); saved = true }) { Text(if (saved) "Saved" else "Save") }
-
-        HorizontalDivider()
-        WorkerSettings()
-
-        HorizontalDivider()
+        if (Backend.configured()) {
+            ServerSettings()
+            HorizontalDivider()
+        }
         Text("Sorting so far", style = MaterialTheme.typography.titleMedium)
         val pct = if (total == 0) 0 else filed * 100 / total
         Text("$filed of $total items have a category ($pct%). Target: 70%.", style = MaterialTheme.typography.bodyMedium)

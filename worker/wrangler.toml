@@ -14,9 +14,10 @@ database_id = "PASTE_ID_FROM_wrangler_d1_create"
 # Model names live here so a retired model is a one-line change.
 GROQ_MODEL = "openai/gpt-oss-20b"
 CF_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
+# Your bot's username from @BotFather, without the @. Used for the Connect Telegram link.
+TG_BOT_USERNAME = ""
 
 # Secrets (wrangler secret put NAME), never committed:
-#   APP_TOKEN    phone ↔ worker (classify, inbox)
-#   SAVE_TOKEN   bookmarklet, write-only
 #   GROQ_API_KEY
-#   TG_BOT_TOKEN, TG_SECRET (webhook header), TG_SETUP_CODE (claims the bot via /start <code>)
+#   YOUTUBE_API_KEY   (API restriction: YouTube Data API v3; application restriction: None)
+#   TG_BOT_TOKEN, TG_SECRET (webhook header)

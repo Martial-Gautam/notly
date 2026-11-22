@@ -1,8 +1,12 @@
-// Notly backend: AI sorting (Groq → Workers AI), Telegram collector, bookmarklet, Instagram webhook spike.
-// Plain ESM, no dependencies, so it runs under `node --test` with a stub env.
+// Notly backend, shared by every install: AI sorting (Groq → Workers AI), YouTube details, Telegram collector,
+// bookmarklet, Instagram webhook spike. Plain ESM, no dependencies, so it runs under `node --test` with a stub env.
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const now = () => Date.now();
+const day = () => new Date().toISOString().slice(0, 10);
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const randomHex = (bytes) => hex(crypto.getRandomValues(new Uint8Array(bytes)));
+const sha256 = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 
 /** Constant-time string compare, so tokens can't be guessed byte by byte from timing. */
 export function safeEqual(a, b) {
@@ -12,7 +16,24 @@ export function safeEqual(a, b) {
   return diff === 0;
 }
 
-const bearer = (req, env) => safeEqual((req.headers.get("authorization") || "").replace(/^Bearer /, ""), env.APP_TOKEN);
+// ponytail: fixed daily caps sized to the free tiers (YouTube 10k units/day, Groq/Workers AI free limits).
+// Raise them when you pay for more. registerPerIp is loose because Indian carriers put many phones behind one IP.
+export const LIMITS = { classify: 300, youtube: 300, save: 200, allClassify: 5000, allYoutube: 9000, registerPerIp: 30, allRegister: 1000 };
+
+async function spend(env, key, limit) {
+  const row = await env.DB.prepare("INSERT INTO usage (key, day, n) VALUES (?, ?, 1) ON CONFLICT (key, day) DO UPDATE SET n = n + 1 RETURNING n")
+    .bind(key, day()).first();
+  return row.n <= limit;
+}
+const allowed = async (env, dev, what) =>
+  (await spend(env, `d${dev}:${what}`, LIMITS[what])) && spend(env, `all:${what}`, LIMITS["all" + what[0].toUpperCase() + what.slice(1)]);
+const limited = () => json({ error: "daily limit" }, 429);
+
+async function deviceId(req, env) {
+  const token = (req.headers.get("authorization") || "").replace(/^Bearer /, "");
+  if (!token) return null;
+  return (await env.DB.prepare("SELECT id FROM devices WHERE token_hash = ?").bind(await sha256(token)).first())?.id ?? null;
+}
 
 export default {
   async fetch(req, env, ctx) {
@@ -20,17 +41,21 @@ export default {
     const route = `${req.method} ${url.pathname}`;
     try {
       switch (route) {
+        case "POST /register": return await register(req, env);
+        case "GET /health": return json({ ok: true, groq: !!env.GROQ_API_KEY, youtube: !!env.YOUTUBE_API_KEY, telegram: !!env.TG_BOT_TOKEN });
         case "POST /telegram": return await telegram(req, env, ctx);
         case "GET /save": return await bookmark(url, env);
         case "GET /ig": return igVerify(url, env);
         case "POST /ig": return await igEvent(req, env);
       }
-      if (!bearer(req, env)) return json({ error: "unauthorized" }, 401);
+      const dev = await deviceId(req, env);
+      if (!dev) return json({ error: "unauthorized" }, 401);
       switch (route) {
-        case "GET /health": return json({ ok: true, groq: !!env.GROQ_API_KEY, telegram: !!(await getSetting(env, "owner_chat_id")) });
-        case "POST /classify": return json(await classify(await req.json(), env));
-        case "GET /inbox": return json({ items: (await env.DB.prepare("SELECT id, source, text, title, created_at FROM inbox ORDER BY id LIMIT 100").all()).results });
-        case "POST /inbox/ack": return await ack(await req.json(), env);
+        case "POST /classify": return (await allowed(env, dev, "classify")) ? json(await classify(await req.json(), env)) : limited();
+        case "GET /youtube": return await youtube(url, env, dev);
+        case "GET /inbox": return json({ items: (await env.DB.prepare("SELECT id, source, text, title, created_at FROM inbox WHERE device_id = ? ORDER BY id LIMIT 100").bind(dev).all()).results });
+        case "POST /inbox/ack": return await ack(await req.json(), env, dev);
+        case "POST /telegram/link": return await telegramLink(env, dev);
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
@@ -40,21 +65,44 @@ export default {
   },
 };
 
-// ---------- settings ----------
-async function getSetting(env, key) {
-  return (await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first())?.value ?? null;
+// ---------- devices ----------
+/** Each install gets its own token on first use. Only hashes are stored. */
+async function register(req, env) {
+  let ip = req.headers.get("cf-connecting-ip") || "unknown";
+  if (ip.includes(":")) ip = ip.split(":").slice(0, 4).join(":"); // IPv6: one /64 is one household
+  if (!(await spend(env, `ip:${await sha256(ip)}`, LIMITS.registerPerIp)) || !(await spend(env, "all:register", LIMITS.allRegister)))
+    return json({ error: "too many new devices today" }, 429);
+  await env.DB.prepare("DELETE FROM usage WHERE day < ?").bind(day()).run(); // yesterday's counters
+  await env.DB.prepare("DELETE FROM inbox WHERE created_at < ?").bind(now() - 30 * 86_400_000).run(); // phones that stopped syncing
+  const token = randomHex(32), saveToken = randomHex(24);
+  await env.DB.prepare("INSERT INTO devices (token_hash, save_hash, created_at) VALUES (?, ?, ?)")
+    .bind(await sha256(token), await sha256(saveToken), now()).run();
+  return json({ token, save_token: saveToken });
 }
-const putSetting = (env, key, value) => env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(key, value).run();
 
 // ---------- inbox ----------
-const addToInbox = (env, source, externalId, text, title) =>
-  env.DB.prepare("INSERT OR IGNORE INTO inbox (source, external_id, text, title, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(source, externalId, text, title ?? null, now()).run();
+const addToInbox = (env, dev, source, externalId, text, title) =>
+  env.DB.prepare("INSERT OR IGNORE INTO inbox (device_id, source, external_id, text, title, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(dev, source, externalId, text, title ?? null, now()).run();
 
-async function ack(body, env) {
+async function ack(body, env, dev) {
   const ids = (Array.isArray(body?.ids) ? body.ids : []).filter(Number.isInteger).slice(0, 500);
-  if (ids.length) await env.DB.prepare(`DELETE FROM inbox WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
+  if (ids.length) await env.DB.prepare(`DELETE FROM inbox WHERE device_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(dev, ...ids).run();
   return json({ deleted: ids.length });
+}
+
+// ---------- YouTube ----------
+/** videos.list with the server's key, so nobody needs their own. The phone falls back to oEmbed on any error. */
+async function youtube(url, env, dev) {
+  const id = url.searchParams.get("id") || "";
+  if (!/^[\w-]{11}$/.test(id)) return json({ error: "bad id" }, 400);
+  if (!env.YOUTUBE_API_KEY) return json({ error: "youtube off" }, 503);
+  if (!(await allowed(env, dev, "youtube"))) return limited();
+  const api = new URL("https://www.googleapis.com/youtube/v3/videos");
+  api.search = new URLSearchParams({ part: "snippet", id, key: env.YOUTUBE_API_KEY, fields: "items(snippet(title,description,channelTitle,channelId,categoryId,tags))" });
+  const res = await fetch(api, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) { console.warn("youtube", res.status); return json({ error: "youtube" }, 502); }
+  return json(await res.json());
 }
 
 // ---------- Telegram ----------
@@ -66,6 +114,16 @@ export function telegramText(msg) {
   return [text, ...hidden].join("\n").trim();
 }
 
+const CONNECT_HINT = "To save links here, open Notly › Settings and tap Connect Telegram.";
+
+/** One-time code, 15 minutes. The bearer token itself never goes into a link. */
+async function telegramLink(env, dev) {
+  if (!env.TG_BOT_USERNAME) return json({ error: "telegram off" }, 503);
+  const code = randomHex(16);
+  await env.DB.prepare("UPDATE devices SET link_code = ?, link_expires = ? WHERE id = ?").bind(code, now() + 15 * 60_000, dev).run();
+  return json({ url: `https://t.me/${env.TG_BOT_USERNAME}?start=${code}` });
+}
+
 async function telegram(req, env, ctx) {
   if (!safeEqual(req.headers.get("x-telegram-bot-api-secret-token") || "", env.TG_SECRET)) return json({ error: "unauthorized" }, 401);
   const update = await req.json();
@@ -73,24 +131,28 @@ async function telegram(req, env, ctx) {
   // Always 200 for messages we drop: Telegram retries anything else.
   if (!msg?.chat) return json({ ok: true });
   const chatId = String(msg.chat.id);
-  const owner = await getSetting(env, "owner_chat_id");
   const reply = (text) => ctx.waitUntil(sendTelegram(env, chatId, text));
 
   if ((msg.text || "").startsWith("/start")) {
-    // Bots are searchable, so "first /start wins" would let a stranger claim the inbox. Require the setup code.
-    const code = msg.text.split(/\s+/)[1];
-    if (!owner && safeEqual(code || "", env.TG_SETUP_CODE)) {
-      await putSetting(env, "owner_chat_id", chatId);
+    const code = msg.text.split(/\s+/)[1] || "";
+    const dev = code && await env.DB.prepare("SELECT id FROM devices WHERE link_code = ? AND link_expires > ?").bind(code, now()).first();
+    if (dev) {
+      await env.DB.batch([ // one transaction; a chat feeds one phone
+        env.DB.prepare("UPDATE devices SET tg_chat_id = NULL WHERE tg_chat_id = ?").bind(chatId),
+        env.DB.prepare("UPDATE devices SET tg_chat_id = ?, link_code = NULL, link_expires = NULL WHERE id = ?").bind(chatId, dev.id),
+      ]);
       reply("Connected. Send or forward links here and they'll appear in Notly.");
-    }
+    } else reply(CONNECT_HINT);
     return json({ ok: true });
   }
-  if (chatId !== owner) return json({ ok: true });
+  const dev = (await env.DB.prepare("SELECT id FROM devices WHERE tg_chat_id = ?").bind(chatId).first())?.id;
+  if (!dev) { reply(CONNECT_HINT); return json({ ok: true }); }
 
   const text = telegramText(msg);
   if (!text) { reply("Send a link or some text to save it."); return json({ ok: true }); }
+  if (!(await spend(env, `d${dev}:save`, LIMITS.save))) { reply("That's today's limit. Send more tomorrow."); return json({ ok: true }); }
   const title = msg.forward_origin?.chat?.title ?? msg.forward_origin?.sender_user?.first_name ?? null;
-  await addToInbox(env, "telegram", `tg:${update.update_id}`, text, title);
+  await addToInbox(env, dev, "telegram", `tg:${update.update_id}`, text.slice(0, 4000), title);
   reply("Saved");
   return json({ ok: true });
 }
@@ -112,11 +174,13 @@ const page = (body, status = 200) => new Response(
 
 async function bookmark(url, env) {
   // Write-only token: it lives in a desktop bookmark, so it must not be able to read the inbox.
-  if (!safeEqual(url.searchParams.get("t") || "", env.SAVE_TOKEN)) return page("Link not saved: this bookmarklet's token is out of date.", 401);
+  const dev = (await env.DB.prepare("SELECT id FROM devices WHERE save_hash = ?").bind(await sha256(url.searchParams.get("t") || "")).first())?.id;
+  if (!dev) return page("Link not saved: this bookmarklet's token is out of date.", 401);
   const link = url.searchParams.get("url") || "";
-  if (!/^https?:\/\//i.test(link)) return page("Open a web page first, then click the bookmarklet.", 400);
+  if (!/^https?:\/\//i.test(link) || link.length > 2000) return page("Open a web page first, then click the bookmarklet.", 400);
+  if (!(await spend(env, `d${dev}:save`, LIMITS.save))) return page("That's today's limit. Save more tomorrow.", 429);
   const title = (url.searchParams.get("title") || "").slice(0, 300) || null;
-  await addToInbox(env, "bookmarklet", `bm:${crypto.randomUUID()}`, link, title);
+  await addToInbox(env, dev, "bookmarklet", `bm:${crypto.randomUUID()}`, link, title);
   return page(`Saved to Notly${title ? `: <b>${esc(title)}</b>` : ""}`);
 }
 

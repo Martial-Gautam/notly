@@ -13,35 +13,67 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** The user's own Cloudflare Worker: AI sorting votes and the Telegram/bookmarklet inbox. Off until configured. */
+/** Notly's shared Cloudflare Worker: AI sorting votes, YouTube details and the Telegram/bookmarklet inbox. */
 object Backend {
     private const val MAX_ATTEMPTS = 5
     private const val AI_TEXT_CAP = 3000
     private const val BACKLOG_PER_RUN = 50
     private val http = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
+    private val JSON_TYPE = "application/json".toMediaType()
+
+    /** Set at build time (gradle.properties › notly.workerUrl). Blank: the app runs on-device only. */
+    val url: String? = BuildConfig.WORKER_URL.trimEnd('/').takeIf { it.startsWith("https://") }
+    fun configured() = url != null
 
     private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    fun url(c: Context) = prefs(c).getString("worker_url", null)?.trimEnd('/')?.ifBlank { null }
-    fun token(c: Context) = prefs(c).getString("worker_token", null)?.ifBlank { null }
-    fun configured(c: Context) = url(c) != null && token(c) != null
-    fun save(c: Context, url: String, token: String) =
-        prefs(c).edit().putString("worker_url", url.trim()).putString("worker_token", token.trim()).apply()
+    fun aiOn(c: Context) = configured() && prefs(c).getBoolean("ai_sorting", true)
+    fun setAiOn(c: Context, on: Boolean) = prefs(c).edit().putBoolean("ai_sorting", on).apply()
+    // Only phones that connected Telegram or took the bookmarklet poll the inbox: keeps everyone inside the free tier.
+    private fun inboxUsed(c: Context) = prefs(c).getBoolean("inbox_used", false)
+    private fun useInbox(c: Context) { prefs(c).edit().putBoolean("inbox_used", true).apply(); schedule(c) }
 
-    private fun call(c: Context, path: String, body: JSONObject? = null): JSONObject {
-        val req = Request.Builder().url(url(c)!! + path).header("Authorization", "Bearer ${token(c)}")
-        if (body != null) req.post(body.toString().toRequestBody("application/json".toMediaType()))
-        http.newCall(req.build()).execute().use { r ->
-            if (!r.isSuccessful) throw HttpError(r.code)
-            return JSONObject(r.body!!.string())
+    private fun send(req: Request): JSONObject = http.newCall(req).execute().use { r ->
+        if (!r.isSuccessful) throw HttpError(r.code)
+        JSONObject(r.body!!.string())
+    }
+
+    /** First network use registers this install and stores its own token. */
+    @Synchronized private fun token(c: Context): String {
+        prefs(c).getString("device_token", null)?.let { return it }
+        val r = send(Request.Builder().url("$url/register").post("{}".toRequestBody(JSON_TYPE)).build())
+        prefs(c).edit().putString("device_token", r.getString("token")).putString("save_token", r.getString("save_token")).commit()
+        return r.getString("token")
+    }
+
+    /** Drops the token only if nobody replaced it meanwhile, so parallel 401s register one new device, not several. */
+    @Synchronized private fun forget(c: Context, stale: String) {
+        if (prefs(c).getString("device_token", null) == stale) prefs(c).edit().remove("device_token").remove("save_token").commit()
+    }
+
+    @Synchronized private fun saveToken(c: Context): String { token(c); return prefs(c).getString("save_token", null)!! }
+
+    private fun call(c: Context, path: String, body: JSONObject? = null, again: Boolean = true): JSONObject {
+        val t = token(c)
+        val req = Request.Builder().url(url!! + path).header("Authorization", "Bearer $t")
+        if (body != null) req.post(body.toString().toRequestBody(JSON_TYPE))
+        return try { send(req.build()) } catch (e: HttpError) {
+            // The server no longer knows this token (database reset): register again, once.
+            if (e.code != 401 || !again) throw e
+            forget(c, t)
+            call(c, path, body, false)
         }
     }
 
-    /** For Settings › Test connection. */
-    fun health(c: Context): String = runCatching {
-        val j = call(c, "/health")
-        "Connected. AI sorting: ${if (j.optBoolean("groq")) "Groq + Workers AI" else "Workers AI only"}. " +
-            "Telegram: ${if (j.optBoolean("telegram")) "linked" else "not linked yet"}."
-    }.getOrElse { e -> if (e is HttpError && e.code == 401) "The token doesn't match the Worker's APP_TOKEN." else "Couldn't reach the Worker: ${e.message}" }
+    /** Raw videos.list JSON, fetched with the server's key. */
+    fun youtube(c: Context, videoId: String): JSONObject = call(c, "/youtube?id=$videoId")
+
+    fun telegramLink(c: Context): String = call(c, "/telegram/link", JSONObject()).getString("url").also { useInbox(c) }
+
+    fun bookmarklet(c: Context): String {
+        val t = saveToken(c)
+        useInbox(c)
+        return "javascript:window.open('$url/save?t=$t&url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'notly','width=420,height=200')"
+    }
 
     /** Stored as an ai_votes row: [{"id":..,"confidence":..}] */
     fun parseVotes(json: String): List<Pair<String, Double>> = runCatching {
@@ -51,14 +83,14 @@ object Backend {
             .groupBy { it.first }.map { (id, v) -> id to v.maxOf { it.second } }
     }.getOrDefault(emptyList())
 
-    enum class Outcome { DONE, SKIPPED, RETRY, FAILED }
+    enum class Outcome { DONE, SKIPPED, RETRY, FAILED, LIMITED }
 
     /**
      * Sends only what the spec's consent list names: title, caption/shared text, description, hint.
      * Never OCR text (screenshots often hold chats or bank details). Skips items the user already filed.
      */
     suspend fun aiVote(c: Context, id: String, attempt: Int): Outcome {
-        if (!configured(c)) return Outcome.SKIPPED
+        if (!aiOn(c)) return Outcome.SKIPPED
         val app = App.of(c)
         val item = app.db.items().get(id) ?: return Outcome.SKIPPED
         if (app.db.cats().forItem(id).any { it.source == "user" && it.state == "assigned" }) return Outcome.SKIPPED
@@ -88,7 +120,9 @@ object Backend {
             app.db.items().putJob(job("done"))
             Outcome.DONE
         } catch (e: HttpError) {
-            val retry = (e.code >= 500 || e.code == 429) && attempt < MAX_ATTEMPTS
+            // 429 is the daily limit: no point retrying today. "failed" items rejoin the backlog on a later app open.
+            if (e.code == 429) { app.db.items().putJob(job("failed", "daily limit")); return Outcome.LIMITED }
+            val retry = e.code >= 500 && attempt < MAX_ATTEMPTS
             app.db.items().putJob(job(if (retry) "retrying" else "failed", "HTTP ${e.code}"))
             if (retry) Outcome.RETRY else Outcome.FAILED
         } catch (e: IOException) {
@@ -102,7 +136,7 @@ object Backend {
 
     /** Pull Telegram/bookmarklet saves, save each through the normal path, then acknowledge (only after the save commits). */
     suspend fun syncInbox(c: Context): Int {
-        if (!configured(c)) return 0
+        if (!configured() || !inboxUsed(c)) return 0
         val items = call(c, "/inbox").optJSONArray("items") ?: return 0
         val done = JSONArray()
         for (i in 0 until items.length()) {
@@ -116,22 +150,28 @@ object Backend {
         return done.length()
     }
 
-    /** On app open: inbox now + every 15 minutes, and an AI pass over the unsorted backlog. */
+    /** On app open: inbox now + every 15 minutes (if used), and an AI pass over the unsorted backlog (if on). */
     fun schedule(c: Context) {
-        if (!configured(c)) return
+        if (!configured()) return
         val wm = WorkManager.getInstance(c)
         val net = Constraints(requiredNetworkType = NetworkType.CONNECTED)
-        wm.enqueueUniqueWork("inbox-now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<InboxWorker>().setConstraints(net).build())
-        wm.enqueueUniquePeriodicWork("inbox", ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<InboxWorker>(15, TimeUnit.MINUTES).setConstraints(net).build())
-        wm.enqueueUniqueWork("ai-backlog", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<AiBacklogWorker>().setConstraints(net).build())
+        if (inboxUsed(c)) {
+            wm.enqueueUniqueWork("inbox-now", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<InboxWorker>().setConstraints(net).build())
+            wm.enqueueUniquePeriodicWork("inbox", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<InboxWorker>(15, TimeUnit.MINUTES).setConstraints(net).build())
+        }
+        if (aiOn(c)) wm.enqueueUniqueWork("ai-backlog", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<AiBacklogWorker>().setConstraints(net).build())
     }
 
     suspend fun backlog(c: Context) {
         val app = App.of(c)
         // ponytail: sequential, ≤50 per run, to stay far under free-tier limits. Next app open continues.
-        app.db.items().aiBacklog(BACKLOG_PER_RUN).forEach { id ->
-            if (aiVote(c, id, MAX_ATTEMPTS) == Outcome.DONE) runCatching { Indexer.run(c, id) }.onFailure { Log.e("Notly", "index $id", it) }
+        for (id in app.db.items().aiBacklog(BACKLOG_PER_RUN)) {
+            when (aiVote(c, id, MAX_ATTEMPTS)) {
+                Outcome.DONE -> runCatching { Indexer.run(c, id) }.onFailure { Log.e("Notly", "index $id", it) }
+                Outcome.LIMITED -> break // daily limit: the rest wait for tomorrow
+                else -> {}
+            }
         }
     }
 }

@@ -148,7 +148,7 @@ class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
         fun job(status: String, err: String? = null) = ProcessingJob(item.id, "extract", status, attempt, err)
 
         return try {
-            val e = if (item.platform == "youtube") Extract.youtube(item.canonicalKey.removePrefix("yt:"), Settings.youtubeKey(applicationContext)?.let { it to Settings.appIdentity(applicationContext) }) else Extract.web(url.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")) // cleartext is blocked on API 28+
+            val e = if (item.platform == "youtube") Extract.youtube(item.canonicalKey.removePrefix("yt:"), if (Backend.configured()) ({ v: String -> Backend.youtube(applicationContext, v) }) else null) else Extract.web(url.replaceFirst(Regex("^http://", RegexOption.IGNORE_CASE), "https://")) // cleartext is blocked on API 28+
             val now = System.currentTimeMillis()
             dao.replaceContents(item.id, EXTRACT_TYPES, e.texts.map { (type, origin, text) ->
                 ExtractedContent(UUID.randomUUID().toString(), item.id, type, text, origin = origin, fetchedAt = now)
@@ -215,18 +215,13 @@ object Extract {
     }
 
     /**
-     * With the user's own key: videos.list (1 quota unit) adds description, tags and YouTube's categoryId.
-     * The key is restricted to this app, so Google needs the package and signing-cert headers.
-     * A bad key or spent quota (400/403) falls back to keyless oEmbed instead of failing the item.
+     * Through Notly's Worker (server-side key, 1 quota unit): adds description, tags and YouTube's categoryId.
+     * Any server answer other than success (limit, spent quota, no key) falls back to keyless oEmbed instead of failing the item.
      */
-    fun youtube(videoId: String, key: Pair<String, Pair<String, String>>?): Result {
-        if (key != null) {
-            val (apiKey, ident) = key
-            val url = "https://www.googleapis.com/youtube/v3/videos".toHttpUrl().newBuilder()
-                .addQueryParameter("part", "snippet").addQueryParameter("id", videoId).addQueryParameter("key", apiKey).build().toString()
+    fun youtube(videoId: String, api: ((String) -> JSONObject)?): Result {
+        if (api != null) {
             try {
-                val j = get(url, mapOf("X-Android-Package" to ident.first, "X-Android-Cert" to ident.second)).use { JSONObject(it.body!!.string()) }
-                val sn = j.optJSONArray("items")?.optJSONObject(0)?.optJSONObject("snippet") ?: throw HttpError(404) // private or deleted
+                val sn = api(videoId).optJSONArray("items")?.optJSONObject(0)?.optJSONObject("snippet") ?: throw HttpError(404) // private or deleted
                 val title = sn.optString("title").ifBlank { null }
                 val tags = sn.optJSONArray("tags")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
                 return Result(title, sn.optString("channelTitle").ifBlank { null }, "https://i.ytimg.com/vi/$videoId/hqdefault.jpg", listOfNotNull(
@@ -236,9 +231,7 @@ object Extract {
                     sn.optString("channelId").ifBlank { null }?.let { Triple("yt_channel", "youtube_api", it) },
                     tags.takeIf { it.isNotEmpty() }?.let { Triple("yt_tags", "youtube_api", it.joinToString("\n")) },
                 ))
-            } catch (e: HttpError) {
-                if (e.code != 400 && e.code != 403) throw e
-            }
+            } catch (e: HttpError) { /* fall back to oEmbed */ }
         }
         return youtube(videoId)
     }

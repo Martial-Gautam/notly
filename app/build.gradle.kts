@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -16,13 +18,24 @@ android {
         versionCode = 2
         versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Notly's shared Worker; not a secret (it ships inside the app). Blank = on-device only.
+        buildConfigField("String", "WORKER_URL", "\"${providers.gradleProperty("notly.workerUrl").getOrElse("")}\"")
     }
 
+    // keystore.properties (never committed) holds the release key: storeFile, storePassword, keyAlias, keyPassword.
+    val ks = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use(::load) } }
+    signingConfigs {
+        if (ks != null) create("release") {
+            storeFile = rootProject.file(ks.getProperty("storeFile"))
+            storePassword = ks.getProperty("storePassword")
+            keyAlias = ks.getProperty("keyAlias")
+            keyPassword = ks.getProperty("keyPassword")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
-            // ponytail: debug key for sideload builds; add a real keystore before GitHub Releases.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (ks != null) "release" else "debug")
         }
     }
     compileOptions {
@@ -30,7 +43,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     // MigrationTestHelper reads exported schemas as androidTest assets.
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
 }

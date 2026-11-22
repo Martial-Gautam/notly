@@ -71,7 +71,7 @@ object Pipeline {
                 in NEEDS_FETCH -> add(step(ExtractWorker::class.java, true))
                 "image" -> add(step(OcrWorker::class.java, false)) // OCR is on-device
             }
-            if (Backend.configured(c)) add(step(AiWorker::class.java, true))
+            if (Backend.aiOn(c)) add(step(AiWorker::class.java, true))
         }
         val index = step(IndexWorker::class.java, false)
         var chain = WorkManager.getInstance(c).beginUniqueWork("process-$id", ExistingWorkPolicy.KEEP, index)
