@@ -37,7 +37,7 @@ class ShareReceiverActivity : ComponentActivity() {
         if (!fromTile) start(Payload.from(intent), "share")
         // Back waits for the save too: the sender's URI grant ends when this activity finishes.
         onBackPressedDispatcher.addCallback(this) { done() }
-        setContent { MaterialTheme { HintCard() } }
+        setContent { NotlyTheme { HintCard() } }
     }
 
     private fun start(p: Payload, channel: String) {
@@ -69,8 +69,12 @@ class ShareReceiverActivity : ComponentActivity() {
             Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) { done() },
             contentAlignment = Alignment.BottomCenter,
         ) {
-            Card(Modifier.padding(16.dp).fillMaxWidth().clickable(remember { MutableInteractionSource() }, null) {}) {
-                Column(Modifier.padding(16.dp)) {
+            Surface(
+                Modifier.navigationBarsPadding().imePadding().padding(16.dp).fillMaxWidth().clickable(remember { MutableInteractionSource() }, null) {},
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.inverseSurface, contentColor = MaterialTheme.colorScheme.inverseOnSurface, shadowElevation = 6.dp,
+            ) {
+                Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)) {
                     val label = when {
                         saved == null -> "Saving…"
                         saved.isEmpty() -> if (fromTile) "Copy a link or text first, then tap the tile" else "Nothing to save in this share"
@@ -79,7 +83,8 @@ class ShareReceiverActivity : ComponentActivity() {
                     }
                     if (!editing) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (!saved.isNullOrEmpty()) TextButton(onClick = { editing = true }) { Text("Add hint") }
+                        if (!saved.isNullOrEmpty()) TextButton(onClick = { editing = true },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary)) { Text("Add hint") }
                     } else {
                         val focus = remember { FocusRequester() }
                         OutlinedTextField(

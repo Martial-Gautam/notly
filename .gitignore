@@ -11,3 +11,4 @@ worker/.wrangler/
 worker/.dev.vars
 keystore.properties
 *.jks
+.impeccable/review/

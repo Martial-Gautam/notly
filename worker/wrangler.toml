@@ -1,6 +1,8 @@
 name = "notly"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
 
 [ai]
 binding = "AI"
@@ -8,7 +10,7 @@ binding = "AI"
 [[d1_databases]]
 binding = "DB"
 database_name = "notly"
-database_id = "PASTE_ID_FROM_wrangler_d1_create"
+database_id = "589f5ddd-b265-4b4a-882d-b75dd25ed7d2"
 
 [vars]
 # Model names live here so a retired model is a one-line change.

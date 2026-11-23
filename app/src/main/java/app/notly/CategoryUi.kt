@@ -4,7 +4,18 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -90,26 +101,33 @@ fun CategorySection(itemId: String) {
     val tags by remember(itemId) { app.db.cats().observeTags(itemId) }.collectAsStateWithLifecycle(emptyList())
     var picking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val live = rows.filter { it.state != "rejected" }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Category", style = MaterialTheme.typography.labelLarge)
-        if (rows.isEmpty()) Text("Unsorted", style = MaterialTheme.typography.bodyMedium)
-        rows.forEach { r ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val label = tax.path(r.categoryId)
-                Text(if (r.state == "suggested") "Probably $label?" else label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                if (r.state == "suggested") TextButton(
-                    { scope.launch { Corrections.file(c, itemId, r.categoryId) } },
-                    Modifier.semantics { contentDescription = "Yes, file under $label" },
-                ) { Text("✓") }
-                if (r.source != "user") TextButton(
-                    { scope.launch { Corrections.reject(c, itemId, r.categoryId) } },
-                    Modifier.semantics { contentDescription = "No, not $label" },
-                ) { Text("✗") }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Category", style = MaterialTheme.typography.titleMedium)
+        if (live.isEmpty()) Text("Not sorted yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        live.forEach { r ->
+            val label = tax.path(r.categoryId)
+            val (paint, ink) = Paint.of(tax.top(r.categoryId))
+            val suggested = r.state == "suggested"
+            Surface(shape = RoundedCornerShape(12.dp), color = paint, contentColor = ink) {
+                Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (suggested) "Is it $label?" else label, style = MaterialTheme.typography.titleSmall)
+                        Text(when { suggested -> "Notly's guess"; r.source == "user" -> "Filed by you"; else -> "Filed by Notly" },
+                            style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.85f))
+                    }
+                    if (suggested) IconButton({ scope.launch { Corrections.file(c, itemId, r.categoryId) } }) {
+                        Icon(Icons.Filled.Check, "Yes, file under $label")
+                    }
+                    if (r.source != "user") IconButton({ scope.launch { Corrections.reject(c, itemId, r.categoryId) } }) {
+                        Icon(Icons.Filled.Close, "No, not $label")
+                    }
+                }
             }
         }
-        OutlinedButton({ picking = true }) { Text("Change category") }
-        if (tags.isNotEmpty()) Text(tags.joinToString("  ") { "#$it" }, style = MaterialTheme.typography.bodySmall)
+        OutlinedButton({ picking = true }, Modifier.heightIn(min = 48.dp)) { Text(if (live.isEmpty()) "Choose category" else "Change category") }
+        if (tags.isNotEmpty()) Text(tags.joinToString("   ") { "#$it" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (picking) CategoryPicker(onDismiss = { picking = false }) { id ->
         picking = false
@@ -131,18 +149,21 @@ fun CategoryPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
         text = {
             LazyColumn {
                 items(cats.filter { it.id != Classifier.UNSORTED }, key = { it.id }) { cat ->
-                    Text(
-                        cat.name,
-                        Modifier.fillMaxWidth().clickable { onPick(cat.id) }.padding(start = (depth(cat.id) * 20).dp, top = 10.dp, bottom = 10.dp),
-                        style = if (cat.parentId == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                    )
+                    val top = cat.parentId == null
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onPick(cat.id) }.padding(start = (depth(cat.id) * 20).dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (top) Box(Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)).background(Paint.of(cat.id).first))
+                        Text(cat.name, style = if (top) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         },
     )
 }
 
-/** One item at a time, three suggestions, one tap files it, Skip moves on. */
+/** One item at a time: its poster, Notly's best guesses as painted buttons, one tap files it, Skip moves on. */
 @Composable
 fun TriageScreen(queue: List<ItemRow>, onDone: () -> Unit) {
     BackHandler(onBack = onDone)
@@ -154,29 +175,55 @@ fun TriageScreen(queue: List<ItemRow>, onDone: () -> Unit) {
     val current = queue.firstOrNull { it.item.id !in skipped }
     var options by remember(current?.item?.id) { mutableStateOf(emptyList<String>()) }
     LaunchedEffect(current?.item?.id) { current?.let { options = Indexer.suggestions(c, it.item.id) } }
+    val left = queue.count { it.item.id !in skipped }
 
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${queue.count { it.item.id !in skipped }} to sort", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Column(Modifier.weight(1f)) {
+                Text("Sort", Modifier.semantics { heading() }, style = MaterialTheme.typography.displaySmall)
+                Text(if (left == 0) "All done" else "$left left", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             TextButton(onDone) { Text("Done") }
         }
         if (current == null) {
-            Text("All sorted. Nice work.", style = MaterialTheme.typography.headlineSmall)
+            Text("Everything has a category. Nice work.", style = MaterialTheme.typography.headlineSmall)
+            Button(onDone, Modifier.heightIn(min = 48.dp)) { Text("Back to library") }
             return@Column
         }
         val it = current.item
-        Text(it.title ?: it.originalUrl ?: it.originalText?.take(80) ?: "Image", style = MaterialTheme.typography.headlineSmall)
-        Text(listOfNotNull(it.platform, it.author, it.userHint?.let { h -> "“$h”" }).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-        it.originalText?.takeIf { t -> t != it.originalUrl }?.let { t -> Text(t.take(300), style = MaterialTheme.typography.bodySmall) }
-        options.forEach { id ->
-            Button({ app.scope.launch { Corrections.file(c, it.id, id) } }, Modifier.fillMaxWidth()) { Text(tax.path(id)) }
+        val (paint, ink) = Paint.of(current.catId?.let(tax::top))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Thumb(it, paint, ink, Modifier.width(120.dp).aspectRatio(4f / 5f).clip(RoundedCornerShape(14.dp)))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(displayTitle(it), style = MaterialTheme.typography.titleMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(platformLabel(platformOf(it)), it.author, it.userHint?.let { h -> "“$h”" }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        OutlinedButton({ picking = true }, Modifier.fillMaxWidth()) { Text("Other category") }
-        TextButton({ skipped = skipped + it.id }, Modifier.fillMaxWidth()) { Text("Skip") }
+        it.originalText?.takeIf { t -> t != it.originalUrl && t != it.title }?.let { t -> Text(t.take(300), style = MaterialTheme.typography.bodyMedium) }
+        Text("Where does it go?", style = MaterialTheme.typography.titleMedium)
+        options.forEach { id ->
+            val (p, i) = Paint.of(tax.top(id))
+            Button({ app.scope.launch { Corrections.file(c, it.id, id) } }, Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = p, contentColor = i), shape = RoundedCornerShape(12.dp)) {
+                Text(tax.path(id), Modifier.fillMaxWidth())
+            }
+        }
+        OutlinedButton({ picking = true }, Modifier.fillMaxWidth().heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp)) { Text("Other category") }
+        TextButton({ skipped = skipped + it.id }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Skip") }
         if (picking) CategoryPicker(onDismiss = { picking = false }) { id ->
             picking = false
             app.scope.launch { Corrections.file(c, it.id, id) }
         }
+    }
+}
+
+@Composable
+private fun SettingsGroup(title: String, body: String, content: @Composable ColumnScope.() -> Unit = {}) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        content()
     }
 }
 
@@ -191,68 +238,64 @@ private fun ServerSettings() {
         runCatching { block() }.onFailure { status = "Notly's server is busy. Try again in a moment." }
     }
 
-    Text("AI sorting", style = MaterialTheme.typography.titleMedium)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            "Sends each item's title, caption, description and your hint to Notly's server and Groq to help sort it. " +
-                "Screenshot text stays on your phone.",
-            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-        )
-        Switch(ai, { ai = it; Backend.setAiOn(c, it); Backend.schedule(c) })
+    Row(
+        Modifier.fillMaxWidth().toggleable(ai, role = Role.Switch) { ai = it; Backend.setAiOn(c, it); Backend.schedule(c) },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("AI sorting", style = MaterialTheme.typography.titleMedium)
+            Text("Sends each item's title, caption, description and your hint to Notly's server and Groq to help sort it. Screenshot text stays on your phone.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(ai, null)
     }
-
     HorizontalDivider()
-    Text("Save from Telegram", style = MaterialTheme.typography.titleMedium)
-    Text("Send or forward links to Notly's Telegram bot and they appear here.", style = MaterialTheme.typography.bodySmall)
-    Button({
-        attempt {
-            val link = withContext(Dispatchers.IO) { Backend.telegramLink(c) }
-            c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
-        }
-    }) { Text("Connect Telegram") }
-
+    SettingsGroup("Save from Telegram", "Send or forward links to Notly's Telegram bot and they appear here.") {
+        OutlinedButton({
+            attempt {
+                val link = withContext(Dispatchers.IO) { Backend.telegramLink(c) }
+                c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+            }
+        }, Modifier.heightIn(min = 48.dp)) { Text("Connect Telegram") }
+    }
     HorizontalDivider()
-    Text("Save from your computer", style = MaterialTheme.typography.titleMedium)
-    Text(
-        "Send yourself this bookmarklet, then add it as a bookmark in your computer's browser with the text as its address. " +
-            "Clicking it saves the page you're on.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Button({
-        attempt {
-            val code = withContext(Dispatchers.IO) { Backend.bookmarklet(c) }
-            c.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code), null))
-        }
-    }) { Text("Share") }
-    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    SettingsGroup("Save from your computer", "Send yourself the bookmarklet, then add it as a bookmark in your computer's browser with the text as its address. Clicking it saves the page you're on.") {
+        OutlinedButton({
+            attempt {
+                val code = withContext(Dispatchers.IO) { Backend.bookmarklet(c) }
+                c.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code), null))
+            }
+        }, Modifier.heightIn(min = 48.dp)) { Text("Share bookmarklet") }
+    }
+    status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(totals: Pair<Int, Int>, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val c = androidx.compose.ui.platform.LocalContext.current
     val (total, filed) = totals
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(onBack) { Text("Back") }
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
-
-        if (Backend.configured()) {
-            ServerSettings()
-            HorizontalDivider()
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text("Settings") },
+            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        )
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (Backend.configured()) {
+                ServerSettings()
+                HorizontalDivider()
+            }
+            val pct = if (total == 0) 0 else filed * 100 / total
+            SettingsGroup("Sorting so far", "$filed of $total saves have a category ($pct%). The goal is 70%.") {
+                Text(
+                    "You changed ${Settings.count(c, Corrections.AUTO_CHANGED)} of Notly's choices, accepted ${Settings.count(c, Corrections.SUGGEST_YES)} guesses, " +
+                        "declined ${Settings.count(c, Corrections.SUGGEST_NO)} and filed ${Settings.count(c, Corrections.FILED)} yourself. Every correction teaches Notly.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
-        Text("Sorting so far", style = MaterialTheme.typography.titleMedium)
-        val pct = if (total == 0) 0 else filed * 100 / total
-        Text("$filed of $total items have a category ($pct%). Target: 70%.", style = MaterialTheme.typography.bodyMedium)
-        Text(
-            "Your corrections: ${Settings.count(c, Corrections.AUTO_CHANGED)} auto-filed items changed, " +
-                "${Settings.count(c, Corrections.SUGGEST_YES)} suggestions accepted, ${Settings.count(c, Corrections.SUGGEST_NO)} declined, " +
-                "${Settings.count(c, Corrections.FILED)} filed by hand.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-            "These count only items you've acted on. A true precision figure needs the 100-item labelled test set.",
-            style = MaterialTheme.typography.bodySmall,
-        )
     }
 }

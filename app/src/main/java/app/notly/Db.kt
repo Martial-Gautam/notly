@@ -213,6 +213,9 @@ interface ItemDao {
               thumbnail_url = COALESCE(thumbnail_url, :thumb) WHERE id = :id""")
     suspend fun fillMeta(id: String, title: String?, author: String?, thumb: String?)
 
+    @Query("UPDATE saved_items SET last_opened_at = :now WHERE id = :id")
+    suspend fun markOpened(id: String, now: Long)
+
     @Query("UPDATE saved_items SET user_hint = :hint, updated_at = :now WHERE id = :id")
     suspend fun setHint(id: String, hint: String?, now: Long)
 

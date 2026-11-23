@@ -11,7 +11,7 @@ Tests: `npm test` (Node 24, no dependencies).
 Run these from `worker/` in your own terminal. Type secret values only into the prompts, never into a chat.
 
 1. `npx wrangler login`
-2. `npx wrangler d1 create notly`. Paste the printed `database_id` into `wrangler.toml`.
+2. `npx wrangler d1 create notly`. Copy only the printed `database_id` into `wrangler.toml`. Keep `binding = "DB"`, even though Wrangler suggests `"notly"`: the code reads `env.DB`.
 3. `npx wrangler d1 execute notly --remote --file=schema.sql`
 4. In `wrangler.toml`, set `TG_BOT_USERNAME` to your bot's username from @BotFather, without the @.
 5. Set the secrets. Each command prompts for the value.
