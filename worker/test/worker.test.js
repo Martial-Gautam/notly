@@ -2,7 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { validate, telegramText, safeEqual, LIMITS } from "../src/index.js";
+import worker, { validate, validateChat, telegramText, safeEqual, LIMITS, instagramEvents } from "../src/index.js";
 
 // Minimal D1 over node:sqlite with the real schema, so UNIQUE / INSERT OR IGNORE behave as in production.
 function d1() {
@@ -230,6 +230,26 @@ test("youtube: daily limit", async () => {
   assert.equal((await call("GET", "/youtube?id=dQw4w9WgXcQ", { headers: a.auth })).status, 429);
 });
 
+test("chat: answers with only the ids the phone sent; limit applies", async () => {
+  const a = await register();
+  groqReply = () => new Response(JSON.stringify({ choices: [{ message: { content: '{"answer":"Your paneer reel is here.","ids":["i2","made-up","i2"]}' } }] }));
+  const body = { question: "paneer reel", items: [{ id: "i1", platform: "youtube", title: "LLMs" }, { id: "i2", platform: "instagram", title: "Paneer", text: "dhaba style" }] };
+  const r = await (await call("POST", "/chat", { body, headers: a.auth })).json();
+  assert.deepEqual(r, { answer: "Your paneer reel is here.", ids: ["i2"], origin: "groq" });
+  assert.equal((await call("POST", "/chat", { body })).status, 401);
+  LIMITS.chat = 1;
+  assert.equal((await call("POST", "/chat", { body, headers: a.auth })).status, 429);
+});
+
+test("chat: junk from both models returns an empty answer, not an error", async () => {
+  const a = await register();
+  groqReply = () => new Response("down", { status: 503 });
+  env.AI.run = async () => ({ response: "no json" });
+  const r = await (await call("POST", "/chat", { body: { question: "x", items: [] }, headers: a.auth })).json();
+  assert.deepEqual(r, { answer: "", ids: [], origin: "none" });
+  assert.equal(validateChat('{"answer":"  ","ids":[]}', []), null);
+});
+
 test("validate: clamps, caps and parses loosely", () => {
   const r = validate('Sure! {"categories":[{"id":"a","confidence":7},{"id":"b","confidence":-1},{"id":"c"}],"tags":["1","2","3","4","5","6"]}', ["a", "b", "c"]);
   assert.deepEqual(r.categories, [{ id: "a", confidence: 1 }, { id: "b", confidence: 0 }]);
@@ -243,6 +263,94 @@ test("safeEqual", () => {
   assert.ok(!safeEqual("abc", "abd"));
   assert.ok(!safeEqual("", ""));
   assert.ok(!safeEqual("abc", undefined));
+});
+
+// The Instagram payload below is the ASSUMED shape (see instagramEvents); the spike confirms it.
+const igMsg = (sender, message) => ({ object: "instagram", entry: [{ id: "notly", messaging: [{ sender: { id: sender }, recipient: { id: "notly" }, message }] }] });
+const igLink = async (dev, sender) => {
+  const r = await (await call("POST", "/instagram/link", { headers: dev.auth })).json();
+  await instagramEvents(igMsg(sender, { mid: "m-link", text: `here: ${r.code.toLowerCase()}` }), env);
+  return r;
+};
+
+test("instagram: link code by DM connects the sender to one device", async () => {
+  env.IG_USERNAME = "notly.saves";
+  const a = await register(), b = await register();
+  assert.equal((await (await call("GET", "/instagram/status", { headers: a.auth })).json()).linked, false);
+  const r = await igLink(a, "igsid-1");
+  assert.match(r.code, /^NOTLY-[A-HJ-NP-Z2-9]{8}$/);
+  assert.equal(r.url, "https://ig.me/m/notly.saves");
+  assert.equal((await (await call("GET", "/instagram/status", { headers: a.auth })).json()).linked, true);
+  assert.equal((await (await call("GET", "/instagram/status", { headers: b.auth })).json()).linked, false);
+  await instagramEvents(igMsg("igsid-1", { mid: "m2", text: `again ${r.code}` }), env); // code is single-use
+  delete env.IG_USERNAME;
+  assert.equal((await call("POST", "/instagram/link", { headers: a.auth })).status, 503);
+});
+
+test("instagram: shared Reels land in the linked phone's inbox with caption; captionless never empty", async () => {
+  env.IG_USERNAME = "notly.saves";
+  const a = await register();
+  await igLink(a, "igsid-1");
+  await instagramEvents(igMsg("igsid-1", { mid: "m3", attachments: [{ type: "ig_reel", payload: { reel_video_id: "111", title: "Dhaba paneer #recipe", url: "https://lookaside.example/x" } }] }), env);
+  await instagramEvents(igMsg("igsid-1", { mid: "m4", attachments: [{ type: "ig_reel", payload: { reel_video_id: "222" } }] }), env);
+  await instagramEvents(igMsg("igsid-1", { mid: "m5", attachments: [{ type: "ig_reel", payload: { reel_video_id: "111", title: "Dhaba paneer #recipe" } }] }), env); // same reel again
+  await instagramEvents(igMsg("igsid-1", { mid: "m6", is_echo: true, text: "our own message" }), env);
+  await instagramEvents(igMsg("stranger", { mid: "m7", text: "https://www.instagram.com/reel/abc/" }), env);
+  const items = await inbox(a);
+  assert.deepEqual(items.map((i) => [i.source, i.external_id, i.text, i.title]), [
+    ["instagram", `ig:1:111`, "Dhaba paneer #recipe", "Instagram Reel"],
+    ["instagram", `ig:1:222`, "Instagram Reel without a caption", "Instagram Reel"],
+  ]);
+});
+
+test("instagram: two people sharing the same Reel each get it; codes can't be guessed or crossed", async () => {
+  env.IG_USERNAME = "notly.saves";
+  const a = await register(), b = await register();
+  await igLink(a, "igsid-a"); await igLink(b, "igsid-b");
+  const reel = { type: "ig_reel", payload: { reel_video_id: "777", title: "Goa cafés" } };
+  await instagramEvents(igMsg("igsid-a", { mid: "a1", attachments: [reel] }), env);
+  await instagramEvents(igMsg("igsid-b", { mid: "b1", attachments: [reel] }), env);
+  assert.equal((await inbox(a)).length, 1);
+  assert.equal((await inbox(b)).length, 1);
+  // An Instagram code can't be redeemed through the Telegram bot.
+  const c = await register();
+  const { code } = await (await call("POST", "/instagram/link", { headers: c.auth })).json();
+  await tg(msg(50, 4242, "/start " + code.slice(6)));
+  await tg(msg(51, 4242, "https://a.com"));
+  assert.equal((await inbox(c)).length, 0);
+  assert.deepEqual(await (await call("GET", "/instagram/status", { headers: c.auth })).json(), { linked: false, pending: true });
+  // Guessing is capped per sender.
+  LIMITS.linkTries = 2;
+  for (const g of ["AAAAAAAA", "BBBBBBBB", code.slice(6)]) await instagramEvents(igMsg("guesser", { mid: g, text: `NOTLY-${g}` }), env);
+  assert.equal((await (await call("GET", "/instagram/status", { headers: c.auth })).json()).linked, false);
+});
+
+test("instagram: a database error is not swallowed, so Meta redelivers", async () => {
+  env.IG_APP_SECRET = "s3";
+  const { createHmac } = await import("node:crypto");
+  const body = JSON.stringify(igMsg("x", { mid: "m", text: "hi" }));
+  const sig = "sha256=" + createHmac("sha256", "s3").update(body).digest("hex");
+  env.DB.prepare = () => { throw new Error("D1 down"); };
+  const r = await worker.fetch(new Request("https://w.example/ig", { method: "POST", body, headers: { "x-hub-signature-256": sig } }), env, ctx);
+  assert.equal(r.status, 500);
+});
+
+test("instagram: webhook needs a valid signature and always answers 200 after it", async () => {
+  env.IG_APP_SECRET = "s3";
+  const { createHmac } = await import("node:crypto");
+  const body = "{not json";
+  const sig = "sha256=" + createHmac("sha256", "s3").update(body).digest("hex");
+  const r = await worker.fetch(new Request("https://w.example/ig", { method: "POST", body, headers: { "x-hub-signature-256": sig } }), env, ctx);
+  assert.equal(r.status, 200);
+});
+
+test("migration adds ig_user_id to a database made before Instagram", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE devices (id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL UNIQUE, save_hash TEXT NOT NULL UNIQUE, tg_chat_id TEXT UNIQUE, link_code TEXT UNIQUE, link_expires INTEGER, created_at INTEGER NOT NULL)");
+  db.exec("INSERT INTO devices (token_hash, save_hash, created_at) VALUES ('t', 's', 1)");
+  db.exec(readFileSync(new URL("../migrations/0002_instagram.sql", import.meta.url), "utf8"));
+  db.exec("UPDATE devices SET ig_user_id = 'x' WHERE id = 1");
+  assert.throws(() => db.exec("INSERT INTO devices (token_hash, save_hash, created_at, ig_user_id) VALUES ('t2', 's2', 1, 'x')"));
 });
 
 test("instagram spike: verify token and HMAC signature checked", async () => {

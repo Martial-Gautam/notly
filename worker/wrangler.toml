@@ -18,8 +18,11 @@ GROQ_MODEL = "openai/gpt-oss-20b"
 CF_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
 # Your bot's username from @BotFather, without the @. Used for the Connect Telegram link.
 TG_BOT_USERNAME = ""
+# The shared Instagram professional account people DM Reels to, without the @. Blank turns Instagram off.
+IG_USERNAME = ""
 
 # Secrets (wrangler secret put NAME), never committed:
 #   GROQ_API_KEY
 #   YOUTUBE_API_KEY   (API restriction: YouTube Data API v3; application restriction: None)
 #   TG_BOT_TOKEN, TG_SECRET (webhook header)
+#   IG_APP_SECRET (Meta app secret, checks webhook signatures), IG_VERIFY_TOKEN (random, webhook setup)

@@ -250,6 +250,8 @@ private fun ServerSettings() {
         Switch(ai, null)
     }
     HorizontalDivider()
+    InstagramSettings()
+    HorizontalDivider()
     SettingsGroup("Save from Telegram", "Send or forward links to Notly's Telegram bot and they appear here.") {
         OutlinedButton({
             attempt {
@@ -268,6 +270,64 @@ private fun ServerSettings() {
         }, Modifier.heightIn(min = 48.dp)) { Text("Share bookmarklet") }
     }
     status?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+}
+
+/** Link once by DM'ing a code; after that, sharing any Reel to the Notly account saves it with its caption. */
+@Composable
+private fun InstagramSettings() {
+    val c = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var link by remember { mutableStateOf<Backend.InstagramLink?>(null) }
+    var linked by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    suspend fun status() = runCatching { withContext(Dispatchers.IO) { Backend.instagramStatus(c) } }.getOrNull()
+    LaunchedEffect(Unit) { linked = status()?.first ?: false }
+    // While a code is showing, check every few seconds whether the DM arrived: done once the code is used up.
+    LaunchedEffect(link) {
+        if (link == null) return@LaunchedEffect
+        repeat(300) { // the code's whole 15 minutes
+            kotlinx.coroutines.delay(3000)
+            val (isLinked, pending) = status() ?: return@repeat
+            if (!pending) { linked = isLinked; link = null; return@LaunchedEffect }
+        }
+        link = null
+    }
+
+    SettingsGroup(
+        "Save from Instagram",
+        if (linked) "Connected. Share any Reel or post to the Notly account on Instagram and it appears here with its caption."
+        else "Connect once, then share Reels to the Notly account on Instagram. They arrive here with their captions, so they sort better.",
+    ) {
+        val l = link
+        when {
+            l != null -> Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Send this code to @${l.username} as an Instagram message:", style = MaterialTheme.typography.bodyMedium)
+                    Text(l.code, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "Code ${l.code.toList().joinToString(" ")}" })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(l.code)) }, Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) { Text("Copy code") }
+                        Button({ c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(l.url))) }, Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Paint.Turmeric, contentColor = Paint.Ink)) { Text("Open Instagram") }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text("Waiting for your message. The code works for 15 minutes.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            else -> OutlinedButton({
+                problem = null
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { Backend.instagramLink(c) } }
+                        .onSuccess { link = it }
+                        .onFailure { problem = if (it is HttpError && it.code == 503) "Instagram saving isn't switched on yet." else "Notly's server is busy. Try again in a moment." }
+                }
+            }, Modifier.heightIn(min = 48.dp)) { Text(if (linked) "Connect a different account" else "Connect Instagram") }
+        }
+        problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

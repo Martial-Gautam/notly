@@ -69,6 +69,14 @@ object Backend {
 
     fun telegramLink(c: Context): String = call(c, "/telegram/link", JSONObject()).getString("url").also { useInbox(c) }
 
+    data class InstagramLink(val code: String, val username: String, val url: String)
+
+    fun instagramLink(c: Context): InstagramLink =
+        call(c, "/instagram/link", JSONObject()).let { InstagramLink(it.getString("code"), it.getString("username"), it.getString("url")) }.also { useInbox(c) }
+
+    /** (linked, a code is still waiting to be sent) */
+    fun instagramStatus(c: Context): Pair<Boolean, Boolean> = call(c, "/instagram/status").let { it.optBoolean("linked") to it.optBoolean("pending") }
+
     fun bookmarklet(c: Context): String {
         val t = saveToken(c)
         useInbox(c)
@@ -83,6 +91,67 @@ object Backend {
             .groupBy { it.first }.map { (id, v) -> id to v.maxOf { it.second } }
     }.getOrDefault(emptyList())
 
+    /**
+     * The only text about an item that may leave the phone: title, hint, shared text, description, caption.
+     * Never OCR text, and never an image's title when it came from OCR (screenshots hold chats and bank details).
+     */
+    fun shareable(item: SavedItem, contents: List<ExtractedContent>): Pair<String?, List<String>> {
+        val title = item.title.takeUnless { item.platform == "image" && contents.any { it.sourceType == "ocr" } }
+        val parts = listOfNotNull(item.userHint?.let { "Hint: $it" }, item.originalText) +
+            contents.filter { it.sourceType in setOf("description", "caption") }.map { it.content }
+        return title to parts
+    }
+
+    private val CHAT_STOP = setOf(
+        "the", "and", "for", "that", "this", "with", "what", "which", "about", "video", "videos", "reel", "reels", "saved", "save",
+        "find", "show", "some", "any", "where", "did", "was", "from", "have", "has", "something", "related", "like", "want", "need",
+        "give", "please", "mujhe", "wala", "wali", "wale", "kya", "hai", "mein", "koi", "dikhao", "batao", "mera", "meri",
+    )
+
+    sealed interface ChatReply {
+        data class Answer(val text: String, val items: List<ItemRow>) : ChatReply
+        data class Problem(val text: String, val items: List<ItemRow>) : ChatReply
+    }
+
+    /**
+     * Finds candidates on the phone (words in titles, captions, hints, screenshots), adds recent saves so meaning can match
+     * too, and asks the server to answer from those only. The candidates' shareable text is all that is sent.
+     */
+    suspend fun chat(c: Context, question: String): ChatReply {
+        val dao = App.of(c).db.items()
+        val words = Classifier.tokens(question.lowercase()).filter { it.length >= 3 && it !in CHAT_STOP }.distinct().take(8)
+        val hits = if (words.isEmpty()) emptyList() else dao.searchNow(words.joinToString(" OR ") { "$it*" }, 20)
+        val candidates = (hits + dao.recentNow(30)).distinctBy { it.item.id }.take(30)
+        if (!configured()) return ChatReply.Problem("Chat needs Notly's server. Here's what matches your words:", hits)
+        val items = JSONArray()
+        candidates.forEach { row ->
+            val (title, parts) = shareable(row.item, dao.contents(row.item.id))
+            items.put(JSONObject().put("id", row.item.id).put("platform", platformLabel(platformOf(row.item)))
+                .put("title", title ?: "").put("text", parts.joinToString(" ").take(300)))
+        }
+        return try {
+            val r = call(c, "/chat", JSONObject().put("question", question).put("items", items))
+            val byId = candidates.associateBy { it.item.id }
+            val ids = r.optJSONArray("ids") ?: JSONArray()
+            val picked = List(ids.length()) { ids.optString(it) }.mapNotNull(byId::get)
+            val answer = r.optString("answer")
+            if (answer.isBlank()) ChatReply.Problem("I couldn't think of an answer just now. Here's what matches your words:", hits)
+            else ChatReply.Answer(answer, picked)
+        } catch (e: HttpError) {
+            ChatReply.Problem(when (e.code) {
+                404 -> "Chat isn't switched on on Notly's server yet. Here's what matches your words:"
+                429 -> "That's today's chat limit. Here's what matches your words:"
+                else -> "Notly's server is busy. Here's what matches your words:"
+            }, hits)
+        } catch (e: IOException) {
+            ChatReply.Problem("You're offline. Here's what matches your words on this phone:", hits)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) { // a reply that isn't the JSON we expect
+            ChatReply.Problem("Notly's server is busy. Here's what matches your words:", hits)
+        }
+    }
+
     enum class Outcome { DONE, SKIPPED, RETRY, FAILED, LIMITED }
 
     /**
@@ -96,11 +165,8 @@ object Backend {
         if (app.db.cats().forItem(id).any { it.source == "user" && it.state == "assigned" }) return Outcome.SKIPPED
         val contents = app.db.items().contents(id)
         fun job(status: String, err: String? = null) = ProcessingJob(id, "ai", status, attempt, err)
-        // An image's title may be its first OCR line: that must not leave the phone either.
-        val title = item.title.takeUnless { item.platform == "image" && contents.any { it.sourceType == "ocr" } }
-        val text = (listOfNotNull(title, item.userHint?.let { "Hint: $it" }, item.originalText) +
-            contents.filter { it.sourceType in setOf("description", "caption") }.map { it.content })
-            .joinToString("\n").take(AI_TEXT_CAP)
+        val (title, parts) = shareable(item, contents)
+        val text = (listOfNotNull(title) + parts).joinToString("\n").take(AI_TEXT_CAP)
         if (Classifier.stripUrls(text).isBlank()) { app.db.items().putJob(job("skipped")); return Outcome.SKIPPED }
         val tax = app.classifier.taxonomy
         val cats = JSONArray().apply {
@@ -142,7 +208,16 @@ object Backend {
         for (i in 0 until items.length()) {
             val o = items.getJSONObject(i)
             // One bad row must not block the queue forever: it's logged and acknowledged like the rest.
-            runCatching { Payload.save(c, Payload(o.getString("text"), if (o.isNull("title")) null else o.getString("title"), emptyList()), o.getString("source")) }
+            runCatching {
+                val text = o.getString("text")
+                val title = if (o.isNull("title")) null else o.getString("title")
+                val source = o.getString("source")
+                // A Reel shared by DM usually arrives as its caption with no link: key it on the Reel's id, so
+                // two Reels with the same (or no) caption stay two saves.
+                if (source == "instagram" && Canonical.extractUrls(text).isEmpty())
+                    Pipeline.save(c, Canonical.Key("igm:" + o.optString("external_id", text.hashCode().toString()), "instagram"), null, text, title, source, "text")
+                else Payload.save(c, Payload(text, title, emptyList()), source)
+            }
                 .onFailure { Log.e("Notly", "inbox row ${o.opt("id")} not saved", it) }
             done.put(o.getLong("id"))
         }

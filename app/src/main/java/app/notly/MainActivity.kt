@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -56,6 +57,7 @@ class MainActivity : ComponentActivity() {
         val all by remember { dao.all() }.collectAsStateWithLifecycle(emptyList())
         val toSort = all.filter { it.catState != "assigned" }
         val c = applicationContext
+        val chat = remember { mutableStateListOf<ChatMsg>() }
 
         // Back from Search or Chat returns to the wall before it leaves the app.
         BackHandler(enabled = openId == null && screen == null && tab != "library") { tab = "library" }
@@ -75,9 +77,10 @@ class MainActivity : ComponentActivity() {
                 snackbarHost = { SnackbarHost(snackbar) },
                 bottomBar = { BottomBar(tab) { tab = it } },
             ) { pad ->
-                Box(Modifier.padding(pad)) {
+                Box(Modifier.padding(pad).consumeWindowInsets(pad)) {
                     when (tab) {
                         "search" -> SearchScreen(onOpen = { openId = it })
+                        "chat" -> ChatScreen(chat, onOpen = { openId = it })
                         else -> LibraryScreen(
                             all, copiedLink.value, onOpen = { openId = it }, onSearch = { tab = "search" },
                             onTriage = { screen = "triage" }, onSettings = { screen = "settings" },
@@ -106,6 +109,7 @@ class MainActivity : ComponentActivity() {
             listOf(
                 Triple("library", "Library", Icons.Filled.GridView),
                 Triple("search", "Search", Icons.Filled.Search),
+                Triple("chat", "Ask", Icons.Filled.ChatBubble),
             ).forEach { (key, label, icon) ->
                 NavigationBarItem(tab == key, { onTab(key) }, { Icon(icon, null) }, label = { Text(label) }, colors = colors)
             }

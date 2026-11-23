@@ -18,7 +18,7 @@ export function safeEqual(a, b) {
 
 // ponytail: fixed daily caps sized to the free tiers (YouTube 10k units/day, Groq/Workers AI free limits).
 // Raise them when you pay for more. registerPerIp is loose because Indian carriers put many phones behind one IP.
-export const LIMITS = { classify: 300, youtube: 300, save: 200, allClassify: 5000, allYoutube: 9000, registerPerIp: 30, allRegister: 1000 };
+export const LIMITS = { classify: 300, youtube: 300, chat: 100, save: 200, allClassify: 5000, allYoutube: 9000, allChat: 3000, registerPerIp: 30, allRegister: 1000, linkTries: 10 };
 
 async function spend(env, key, limit) {
   const row = await env.DB.prepare("INSERT INTO usage (key, day, n) VALUES (?, ?, 1) ON CONFLICT (key, day) DO UPDATE SET n = n + 1 RETURNING n")
@@ -53,9 +53,15 @@ export default {
       switch (route) {
         case "POST /classify": return (await allowed(env, dev, "classify")) ? json(await classify(await req.json(), env)) : limited();
         case "GET /youtube": return await youtube(url, env, dev);
-        case "GET /inbox": return json({ items: (await env.DB.prepare("SELECT id, source, text, title, created_at FROM inbox WHERE device_id = ? ORDER BY id LIMIT 100").bind(dev).all()).results });
+        case "POST /chat": return (await allowed(env, dev, "chat")) ? json(await chat(await req.json(), env)) : limited();
+        case "GET /inbox": return json({ items: (await env.DB.prepare("SELECT id, source, external_id, text, title, created_at FROM inbox WHERE device_id = ? ORDER BY id LIMIT 100").bind(dev).all()).results });
         case "POST /inbox/ack": return await ack(await req.json(), env, dev);
         case "POST /telegram/link": return await telegramLink(env, dev);
+        case "POST /instagram/link": return await instagramLink(env, dev);
+        case "GET /instagram/status": {
+          const d = await env.DB.prepare("SELECT ig_user_id, ig_link_code, ig_link_expires FROM devices WHERE id = ?").bind(dev).first();
+          return json({ linked: !!d?.ig_user_id, pending: !!d?.ig_link_code && d.ig_link_expires > now() });
+        }
       }
       return json({ error: "not found" }, 404);
     } catch (e) {
@@ -135,6 +141,7 @@ async function telegram(req, env, ctx) {
 
   if ((msg.text || "").startsWith("/start")) {
     const code = msg.text.split(/\s+/)[1] || "";
+    if (code && !(await spend(env, `tgtry:${chatId}`, LIMITS.linkTries))) return json({ ok: true });
     const dev = code && await env.DB.prepare("SELECT id FROM devices WHERE link_code = ? AND link_expires > ?").bind(code, now()).first();
     if (dev) {
       await env.DB.batch([ // one transaction; a chat feeds one phone
@@ -214,7 +221,7 @@ export function validate(raw, allowedIds) {
   return { categories, tags };
 }
 
-async function groq(body, env) {
+async function groq(messages, env) {
   if (!env.GROQ_API_KEY) throw new Error("no groq key");
   const model = env.GROQ_MODEL;
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -223,7 +230,7 @@ async function groq(body, env) {
     headers: { authorization: `Bearer ${env.GROQ_API_KEY}`, "content-type": "application/json" },
     body: JSON.stringify({
       model,
-      messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt(body) }],
+      messages,
       response_format: { type: "json_object" },
       temperature: 0,
       // gpt-oss reasons before answering: low effort + room to finish, or the JSON comes back cut off.
@@ -235,9 +242,9 @@ async function groq(body, env) {
   return (await res.json()).choices?.[0]?.message?.content;
 }
 
-async function workersAi(body, env) {
+async function workersAi(messages, env) {
   const out = await env.AI.run(env.CF_MODEL, {
-    messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt(body) }],
+    messages,
     max_tokens: 512,
   });
   return out?.response;
@@ -246,9 +253,10 @@ async function workersAi(body, env) {
 /** Groq first; any failure (limit, outage, timeout, junk, no valid ids) falls through to Workers AI. */
 export async function classify(body, env) {
   const ids = (body.categories || []).map((c) => c.id);
+  const messages = [{ role: "system", content: SYSTEM }, { role: "user", content: prompt(body) }];
   for (const [origin, call] of [["groq", groq], ["workers-ai", workersAi]]) {
     try {
-      const r = validate(await call(body, env), ids);
+      const r = validate(await call(messages, env), ids);
       if (r && (r.categories.length || origin === "workers-ai")) return { ...r, origin };
     } catch (e) {
       console.warn(origin, e.message);
@@ -257,7 +265,108 @@ export async function classify(body, env) {
   return { categories: [], tags: [], origin: "none" };
 }
 
-// ---------- Instagram webhook spike (Phase 4 prerequisite): verify, check signature, log ----------
+// ---------- chat over the user's own library ----------
+const CHAT_SYSTEM = `You help someone find things in their own saved library. You get their question and a list of their saved items.
+Answer in one or two short, friendly sentences, in the language of the question (English or Hinglish). Talk only about items in the list; never invent one.
+Reply with JSON only: {"answer":"...","ids":["<item id>"]}, up to 6 ids of the best matches, best first.
+If nothing fits, say so kindly and return "ids":[].`;
+
+/** Lenient parse; ids must be ones the phone sent, deduped, at most 6; the answer is plain text, capped. */
+export function validateChat(raw, sentIds) {
+  const m = typeof raw === "string" ? raw.match(/\{[\s\S]*\}/) : null;
+  if (!m) return null;
+  let obj;
+  try { obj = JSON.parse(m[0]); } catch { return null; }
+  if (typeof obj?.answer !== "string" || !obj.answer.trim()) return null;
+  const allowed = new Set(sentIds);
+  const ids = [...new Set((Array.isArray(obj.ids) ? obj.ids : []).filter((id) => allowed.has(id)))].slice(0, 6);
+  return { answer: obj.answer.trim().slice(0, 600), ids };
+}
+
+export async function chat(body, env) {
+  const question = String(body?.question || "").trim().slice(0, 500);
+  const items = (Array.isArray(body?.items) ? body.items : []).filter((i) => i && typeof i.id === "string").slice(0, 30);
+  if (!question) return { answer: "", ids: [], origin: "none" };
+  const list = items.map((i) => [i.id, i.platform, i.title, i.text].map((v) => String(v ?? "").replace(/\s+/g, " ").slice(0, 300)).join(" | ")).join("\n");
+  const messages = [
+    { role: "system", content: CHAT_SYSTEM },
+    { role: "user", content: `Question: ${question}\n\nSaved items (id | type | title | text):\n${list || "(none)"}` },
+  ];
+  for (const [origin, call] of [["groq", groq], ["workers-ai", workersAi]]) {
+    try {
+      const r = validateChat(await call(messages, env), items.map((i) => i.id));
+      if (r) return { ...r, origin };
+    } catch (e) {
+      console.warn("chat", origin, e.message);
+    }
+  }
+  return { answer: "", ids: [], origin: "none" };
+}
+
+// ---------- Instagram collector: users share Reels by DM to one shared Notly account ----------
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I: the code is read and typed by people
+
+/** A one-time code the user sends to the Notly account by DM; their sender id then maps to this phone. */
+async function instagramLink(env, dev) {
+  if (!env.IG_USERNAME) return json({ error: "instagram off" }, 503);
+  const code = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+  await env.DB.prepare("UPDATE devices SET ig_link_code = ?, ig_link_expires = ? WHERE id = ?").bind(code, now() + 15 * 60_000, dev).run();
+  return json({ code: `NOTLY-${code}`, username: env.IG_USERNAME, url: `https://ig.me/m/${env.IG_USERNAME}` });
+}
+
+/** Shape of an event without its words, so `wrangler tail` shows the payload format but never people's captions. */
+const shape = (raw) => { try { return JSON.stringify(JSON.parse(raw), (k, v) => (typeof v === "string" && k !== "type" && k !== "object" ? `<${v.length}>` : v)); } catch { return "unparsable"; } };
+
+/**
+ * ASSUMED payload (Instagram API with Instagram Login, `messages` webhook), unverified until the spike:
+ * entry[].messaging[] = { sender: { id }, message: { mid, text?, is_echo?, attachments?: [{ type, payload: { url?, title?, reel_video_id? } }] } }.
+ * Parsing is tolerant: anything unexpected is skipped, and the response is always 200 so Meta doesn't retry.
+ */
+export async function instagramEvents(body, env) {
+  for (const entry of Array.isArray(body?.entry) ? body.entry : []) {
+    for (const ev of Array.isArray(entry?.messaging) ? entry.messaging : []) {
+      const msg = ev?.message;
+      const sender = ev?.sender?.id && String(ev.sender.id);
+      if (!msg || msg.is_echo || !sender) continue;
+      const text = typeof msg.text === "string" ? msg.text.trim() : "";
+
+      const code = text.match(/NOTLY-([A-Z0-9]{8})\b/i)?.[1]?.toUpperCase();
+      if (code) {
+        if (!(await spend(env, `igtry:${sender}`, LIMITS.linkTries))) continue; // no guessing other people's codes
+        const dev = await env.DB.prepare("SELECT id FROM devices WHERE ig_link_code = ? AND ig_link_expires > ?").bind(code, now()).first();
+        if (dev) await env.DB.batch([
+          env.DB.prepare("UPDATE devices SET ig_user_id = NULL WHERE ig_user_id = ?").bind(sender), // one Instagram account feeds one phone
+          env.DB.prepare("UPDATE devices SET ig_user_id = ?, ig_link_code = NULL, ig_link_expires = NULL WHERE id = ?").bind(sender, dev.id),
+        ]);
+        continue;
+      }
+      const dev = (await env.DB.prepare("SELECT id FROM devices WHERE ig_user_id = ?").bind(sender).first())?.id;
+      if (!dev) continue;
+
+      const atts = Array.isArray(msg.attachments) ? msg.attachments : [];
+      const saves = atts.length ? atts.map((a, k) => {
+        const p = a?.payload ?? {};
+        const link = [p.url, p.link].find((u) => typeof u === "string" && /^https:\/\/(www\.)?instagram\.com\//.test(u));
+        const caption = typeof p.title === "string" ? p.title.trim() : "";
+        const kind = a?.type === "ig_reel" || a?.type === "reel" ? "Reel" : "post";
+        return {
+          id: `ig:${dev}:${p.reel_video_id ?? p.id ?? `${msg.mid}:${k}`}`, // per device: two people can share the same Reel
+          // Never empty: a Reel with no caption is still a save.
+          text: [caption, link, text].filter(Boolean).join("\n") || `Instagram ${kind} without a caption`,
+          title: `Instagram ${kind}`,
+        };
+      }) : text ? [{ id: `ig:${dev}:${msg.mid}`, text, title: null }] : [];
+      for (const s of saves) {
+        // A redelivered event is already in the inbox: skip it without charging the daily limit again.
+        if (await env.DB.prepare("SELECT 1 FROM inbox WHERE external_id = ?").bind(s.id).first()) continue;
+        if (!(await spend(env, `d${dev}:save`, LIMITS.save))) break;
+        await addToInbox(env, dev, "instagram", s.id, s.text.slice(0, 4000), s.title);
+      }
+    }
+  }
+}
+
+// ---------- Instagram webhook: verify, check signature, then parse ----------
 function igVerify(url, env) {
   const ok = url.searchParams.get("hub.mode") === "subscribe" && safeEqual(url.searchParams.get("hub.verify_token") || "", env.IG_VERIFY_TOKEN);
   return ok ? new Response(url.searchParams.get("hub.challenge") || "") : new Response("forbidden", { status: 403 });
@@ -268,6 +377,9 @@ async function igEvent(req, env) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.IG_APP_SECRET || ""), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw)))].map((b) => b.toString(16).padStart(2, "0")).join("");
   if (!env.IG_APP_SECRET || !safeEqual(req.headers.get("x-hub-signature-256") || "", `sha256=${sig}`)) return new Response("bad signature", { status: 401 });
-  console.log("ig event", raw); // spike: watch `wrangler tail` for captions arriving
+  console.log("ig event", shape(raw)); // spike: `wrangler tail` shows the format, never the words
+  let body;
+  try { body = JSON.parse(raw); } catch { return new Response("ok"); } // unparsable: retrying won't help
+  await instagramEvents(body, env); // a database error throws → 500 → Meta redelivers; the inbox dedupes
   return new Response("ok");
 }

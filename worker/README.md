@@ -37,9 +37,28 @@ After that, anyone with the app can use AI sorting and YouTube details automatic
 
 `GROQ_MODEL` and `CF_MODEL` are in `[vars]` in `wrangler.toml`. When Groq retires a model, change the name there and run `npx wrangler deploy`. Sorting continues in the meantime: Workers AI takes over, and the phone's own rules run underneath both.
 
-## Instagram spike (Phase 4 gate)
+## Updating an existing deployment
 
-1. Set two more secrets: `npx wrangler secret put IG_VERIFY_TOKEN` and `npx wrangler secret put IG_APP_SECRET`.
-2. In the Meta app, set the webhook to `https://notly.<you>.workers.dev/ig` with that verify token, and subscribe to `messages`.
-3. Run `npx wrangler tail`.
-4. DM three Reels and one post to the collector account. If `ig event` lines arrive with captions, Phase 4 can go ahead.
+When `migrations/` gains a file, run it once against the live database before deploying (new databases get it from `schema.sql`):
+
+```
+npx wrangler d1 execute notly --remote --file=migrations/0002_instagram.sql
+npx wrangler deploy
+```
+
+## Instagram: share Reels by DM
+
+People share a Reel to one shared Notly Instagram account; it lands in their library with its caption. Each person links once in Notly › Settings › Connect Instagram by sending a code (`NOTLY-XXXXXX`) to that account.
+
+1. Make an Instagram professional account for Notly (Creator or Business), for example `notly.saves`.
+2. At developers.facebook.com, create an app with the **Instagram API with Instagram Login** product and add that account.
+3. Under Webhooks, set the callback to `https://notly.<you>.workers.dev/ig`, the verify token to a random value, and subscribe to `messages`.
+4. Set the secrets and the username:
+   ```
+   npx wrangler secret put IG_APP_SECRET      # App settings › Basic › App secret
+   npx wrangler secret put IG_VERIFY_TOKEN    # the random value from step 3
+   ```
+   In `wrangler.toml`, set `IG_USERNAME` to the account name without the @, then `npx wrangler deploy`.
+5. Test: run `npx wrangler tail`, link your own phone, and share a Reel to the account. Each `ig event` line shows the payload's shape (lengths, never the words). If captions arrive, the parser's assumed shape holds; if the shape differs, update `instagramEvents` in `src/index.js`.
+
+Until Meta approves the app through App Review (Advanced Access for `instagram_business_manage_messages`), only Instagram accounts added to the app as testers can link. Public use needs that review: a privacy policy URL and a screen recording of the flow.

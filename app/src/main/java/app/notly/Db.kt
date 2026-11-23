@@ -183,6 +183,15 @@ interface ItemDao {
     )
     fun search(match: String): Flow<List<ItemRow>>
 
+    @Query(
+        """SELECT s.*, $BEST_CAT FROM saved_items s JOIN item_fts f ON f.item_id = s.id
+           WHERE item_fts MATCH :match AND s.deleted_at IS NULL ORDER BY s.updated_at DESC LIMIT :limit"""
+    )
+    suspend fun searchNow(match: String, limit: Int): List<ItemRow>
+
+    @Query("SELECT s.*, $BEST_CAT FROM saved_items s WHERE s.deleted_at IS NULL ORDER BY s.updated_at DESC LIMIT :limit")
+    suspend fun recentNow(limit: Int): List<ItemRow>
+
     /** Not yet filed and no successful AI vote. Failed votes are retried on later runs (e.g. after fixing the token). */
     @Query("""SELECT s.id FROM saved_items s WHERE s.deleted_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = s.id AND ic.state = 'assigned')
