@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_bg">@color/brand_ink</color>
+    <color name="launch_wordmark">@color/brand_paper</color>
+</resources>

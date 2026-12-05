@@ -54,7 +54,8 @@ The wordmark and the "n" are outlines of **Yatra One**, which is licensed under 
 ## Open items
 
 - A trademark search for "Notly" and the mark.
-- The app's launcher icon still needs these assets (`app/src/main/res/mipmap-*`). Android adaptive icons need the symbol as the foreground layer, with Paper as the background layer.
+- Play Store icon (512 px): `app-icon/512/notly-app-icon-paper.png`.
+- In the app, the launcher icon, themed icon, Quick Settings tile and launch screen are vector drawables in `app/src/main/res/`. Rebuild them with `python3 branding/notly/final/src/to_vector.py` from the repo root.
 - Optional: an animated version where the front poster slaps onto the wall.
 
 ## How the files were made

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch screen for Android 8–11; Android 12+ uses the system splash (values-v31). -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/launch_bg" />
+    <item android:width="160dp" android:height="160dp" android:gravity="center" android:drawable="@drawable/ic_launch_mark" />
+    <item android:width="160dp" android:height="70dp" android:bottom="56dp" android:gravity="bottom|center_horizontal" android:drawable="@drawable/ic_launch_wordmark" />
+</layer-list>

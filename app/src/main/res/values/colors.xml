@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_magenta">#C2185B</color>
+    <color name="brand_turmeric">#F2A007</color>
+    <color name="brand_ink">#14101C</color>
+    <color name="brand_paper">#F6F1EA</color>
+    <color name="launch_bg">@color/brand_paper</color>
+    <color name="launch_wordmark">@color/brand_ink</color>
+</resources>
