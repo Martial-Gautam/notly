@@ -367,3 +367,29 @@ test("instagram spike: verify token and HMAC signature checked", async () => {
   assert.equal((await post(sig)).status, 200);
   assert.equal((await post("sha256=bad")).status, 401);
 });
+
+test("transcribe: raw audio in, Whisper text out; music-only Reels give empty text; auth, size and cap enforced", async () => {
+  const a = await register();
+  let got, reply;
+  env.AI = { run: async (model, input) => { got = { model, input }; return reply; } };
+  const seg = (avg_logprob, compression_ratio) => ({ avg_logprob, compression_ratio, no_speech_prob: 0 });
+  const post = (bytes, headers = a.auth) => worker.fetch(new Request("https://w.example/transcribe", { method: "POST", headers, body: bytes }), env, ctx);
+  assert.equal((await post(new Uint8Array([1, 2, 3]), {})).status, 401);
+
+  // The three Reels measured on 2026-12-06 (segment averages).
+  reply = { text: " What's your age? 81 I'm 20 ", transcription_info: { language: "en", language_probability: 0.92 }, segments: [seg(-0.45, 1.08)] };
+  let r = await (await post(new Uint8Array([104, 105]))).json();
+  assert.equal(r.text, "What's your age? 81 I'm 20");
+  assert.equal(r.language, "en");
+  assert.equal(got.model, "@cf/openai/whisper-large-v3-turbo");
+  assert.equal(got.input.audio, "aGk="); // base64 of "hi"
+  reply = { text: "எனக்காக யோ சிக்க குயிரா இற்கு", transcription_info: { language: "ta" }, segments: [seg(-0.86, 2.2)] };
+  assert.deepEqual(await (await post(new Uint8Array([1]))).json(), { text: "", language: null, stats: { logprob: -0.86, compression: 2.2, langP: null } });
+  reply = { text: "Oh Oh Oh Oh", transcription_info: { language: "en" }, segments: [seg(-1.13, 0.85)] };
+  assert.equal((await (await post(new Uint8Array([1]))).json()).text, "");
+
+  assert.equal((await post(new Uint8Array(0))).status, 413);
+  assert.equal((await post(new Uint8Array(4_000_001))).status, 413);
+  LIMITS.transcribe = 5; // 5 calls above reached the cap check (the 413s count too)
+  assert.equal((await post(new Uint8Array([1]))).status, 429);
+});

@@ -18,7 +18,7 @@ export function safeEqual(a, b) {
 
 // ponytail: fixed daily caps sized to the free tiers (YouTube 10k units/day, Groq/Workers AI free limits).
 // Raise them when you pay for more. registerPerIp is loose because Indian carriers put many phones behind one IP.
-export const LIMITS = { classify: 300, youtube: 300, chat: 100, save: 200, allClassify: 5000, allYoutube: 9000, allChat: 3000, registerPerIp: 30, allRegister: 1000, linkTries: 10 };
+export const LIMITS = { classify: 300, youtube: 300, chat: 100, save: 200, allClassify: 5000, allYoutube: 9000, allChat: 3000, registerPerIp: 30, allRegister: 1000, linkTries: 10, transcribe: 100, allTranscribe: 300 };
 
 async function spend(env, key, limit) {
   const row = await env.DB.prepare("INSERT INTO usage (key, day, n) VALUES (?, ?, 1) ON CONFLICT (key, day) DO UPDATE SET n = n + 1 RETURNING n")
@@ -53,6 +53,7 @@ export default {
       switch (route) {
         case "POST /classify": return (await allowed(env, dev, "classify")) ? json(await classify(await req.json(), env)) : limited();
         case "GET /youtube": return await youtube(url, env, dev);
+        case "POST /transcribe": return (await allowed(env, dev, "transcribe")) ? await transcribe(req, env) : limited();
         case "POST /chat": return (await allowed(env, dev, "chat")) ? json(await chat(await req.json(), env)) : limited();
         case "GET /inbox": return json({ items: (await env.DB.prepare("SELECT id, source, external_id, text, title, created_at FROM inbox WHERE device_id = ? ORDER BY id LIMIT 100").bind(dev).all()).results });
         case "POST /inbox/ack": return await ack(await req.json(), env, dev);
@@ -281,6 +282,26 @@ export function validateChat(raw, sentIds) {
   const allowed = new Set(sentIds);
   const ids = [...new Set((Array.isArray(obj.ids) ? obj.ids : []).filter((id) => allowed.has(id)))].slice(0, 6);
   return { answer: obj.answer.trim().slice(0, 600), ids };
+}
+
+// ---------- transcription ----------
+// ponytail: whole clip in one Whisper call; Reels are ≤ 3 min (~1.5 MB HE-AAC). Chunk if longer audio ever matters.
+const MAX_AUDIO = 4_000_000;
+/** Body: the raw audio file (any container ffmpeg reads; Reels' HE-AAC .mp4 works). Nothing is stored. */
+export async function transcribe(req, env) {
+  const buf = new Uint8Array(await req.arrayBuffer());
+  if (!buf.length || buf.length > MAX_AUDIO) return json({ error: "audio size" }, 413);
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  const r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: btoa(bin) });
+  const segs = Array.isArray(r?.segments) ? r.segments : [];
+  const avg = (k) => (segs.length ? segs.reduce((a, x) => a + (Number(x?.[k]) || 0), 0) / segs.length : null);
+  const text = String(r?.text ?? "").trim();
+  const stats = { logprob: avg("avg_logprob"), compression: avg("compression_ratio"), langP: r?.transcription_info?.language_probability ?? null };
+  // Music-only Reels make Whisper invent words. Measured 2026-12-06: speech −0.45 / 1.08; music −0.86 / 2.20 and −1.13.
+  // ponytail: thresholds from 3 Reels; retune from the stats once more Reels have gone through.
+  const speech = text.split(/\s+/).length >= 3 && stats.logprob !== null && stats.logprob >= -0.7 && (stats.compression ?? 0) <= 2.0;
+  return json({ text: speech ? text : "", language: speech ? (r?.transcription_info?.language ?? null) : null, stats });
 }
 
 export async function chat(body, env) {
