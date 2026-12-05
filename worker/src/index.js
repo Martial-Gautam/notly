@@ -324,7 +324,9 @@ const shape = (raw) => { try { return JSON.stringify(JSON.parse(raw), (k, v) => 
  */
 export async function instagramEvents(body, env) {
   for (const entry of Array.isArray(body?.entry) ? body.entry : []) {
-    for (const ev of Array.isArray(entry?.messaging) ? entry.messaging : []) {
+    // Real DMs arrive as messaging[]; the dashboard's Test sends changes[{ field: "messages", value }].
+    const changes = Array.isArray(entry?.changes) ? entry.changes.filter((c) => c?.field === "messages").map((c) => c.value) : [];
+    for (const ev of [...(Array.isArray(entry?.messaging) ? entry.messaging : []), ...changes]) {
       const msg = ev?.message;
       const sender = ev?.sender?.id && String(ev.sender.id);
       if (!msg || msg.is_echo || !sender) continue;

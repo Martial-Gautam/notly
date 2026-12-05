@@ -19,7 +19,7 @@ CF_MODEL = "@cf/meta/llama-3.1-8b-instruct-fp8"
 # Your bot's username from @BotFather, without the @. Used for the Connect Telegram link.
 TG_BOT_USERNAME = ""
 # The shared Instagram professional account people DM Reels to, without the @. Blank turns Instagram off.
-IG_USERNAME = ""
+IG_USERNAME = "notly.save"
 
 # Secrets (wrangler secret put NAME), never committed:
 #   GROQ_API_KEY

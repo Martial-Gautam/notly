@@ -283,6 +283,9 @@ test("instagram: link code by DM connects the sender to one device", async () =>
   assert.equal((await (await call("GET", "/instagram/status", { headers: a.auth })).json()).linked, true);
   assert.equal((await (await call("GET", "/instagram/status", { headers: b.auth })).json()).linked, false);
   await instagramEvents(igMsg("igsid-1", { mid: "m2", text: `again ${r.code}` }), env); // code is single-use
+  const r2 = await (await call("POST", "/instagram/link", { headers: b.auth })).json(); // changes[] shape links too
+  await instagramEvents({ object: "instagram", entry: [{ id: "notly", changes: [{ field: "messages", value: { sender: { id: "igsid-2" }, recipient: { id: "notly" }, message: { mid: "m9", text: r2.code } } }] }] }, env);
+  assert.equal((await (await call("GET", "/instagram/status", { headers: b.auth })).json()).linked, true);
   delete env.IG_USERNAME;
   assert.equal((await call("POST", "/instagram/link", { headers: a.auth })).status, 503);
 });
