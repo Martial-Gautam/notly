@@ -1,0 +1,30 @@
+{
+  "brand": "Notly",
+  "tagline": "Save anything. Find it when you need it.",
+  "brief": "A personal library on your phone: share a Reel, video, link or screenshot and Notly sorts it onto your wall. The identity follows the app's poster-wall look: hand-painted letters, magenta and turmeric on paper.",
+  "adjectives": ["personal", "playful", "quick", "street-poster"],
+  "criteria": "Reads at 16 px, works in one colour, matches the Hoarding Wall UI.",
+  "industry": "consumer-app",
+  "nav": ["Library", "Wall", "Get the app"],
+  "brand_color": "#C2185B",
+  "greyscale": false,
+  "designer": "Notly",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "Poster",
+      "symbol": "notly-symbol.svg",
+      "lockup": "notly-horizontal.svg",
+      "lockup_on_dark": "notly-horizontal-reversed.svg",
+      "symbol_on_tile": "symbol/notly-symbol-white.svg",
+      "idea": "Your wall of saves, the newest on top.",
+      "rationale": [
+        "Two posters, magenta over turmeric: the Hoarding Wall in one picture",
+        "The n and the wordmark come from Yatra One, the app's own display face",
+        "Square silhouette keeps it clear down to 16 px and in one colour"
+      ]
+    }
+  ],
+  "recommendation": "Poster: approved direction.",
+  "next_steps": ["Set it as the Android launcher icon", "Trademark search", "Use the palette across the store listing"]
+}
