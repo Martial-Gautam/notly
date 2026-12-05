@@ -32,6 +32,12 @@ class MainActivity : ComponentActivity() {
         setContent { NotlyTheme { Root() } }
     }
 
+    // Coming back from Instagram/Telegram to a Notly still in memory: fetch what was just sent.
+    override fun onStart() {
+        super.onStart()
+        Backend.schedule(this)
+    }
+
     // Android 10+ returns null from the clipboard until the window has focus.
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

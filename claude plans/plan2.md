@@ -24,6 +24,7 @@ needs a privacy-policy URL and a data-deletion URL.
 
 ## Verify
 
-- [ ] Both pages 200 at https://martial-gautam.github.io/notly/
-- [ ] Meta accepts the URLs and the app shows Published
-- [ ] Code DM → linked within seconds; Reel → in the library with caption
+- [x] Both pages 200 at https://martial-gautam.github.io/notly/ (commits 7b9fe8a, 77c7676)
+- [x] Meta accepts the URLs and the app shows Published
+- [x] Code DM → linked (2026-12-06 03:35)
+- [x] Reel reached the Worker with caption (03:38); phone pulled + acked it on app start (03:43)
