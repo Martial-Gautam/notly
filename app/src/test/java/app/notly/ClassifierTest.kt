@@ -118,6 +118,13 @@ class ClassifierTest {
         assertEquals("food.recipes", assigned(s).first())
     }
 
+    @Test fun shortCaptionFilesWhenAiAndWordListAgree() {
+        val caption = "20 Angel Investors for Your Startup"
+        assertEquals("money.startups", assigned(Classifier.Signals(texts = listOf(caption), aiVotes = listOf("money.startups" to 0.8))).first())
+        assertTrue(assigned(Classifier.Signals(texts = listOf(caption))).isEmpty()) // word list alone: only suggested
+        assertTrue(assigned(Classifier.Signals(texts = listOf(caption), aiVotes = listOf("food.recipes" to 0.9))).isEmpty()) // they disagree
+    }
+
     @Test fun aiVoteWithUnknownIdIsIgnored() {
         val r = clf.classify(Classifier.Signals(title = "wait for it", aiVotes = listOf("made.up" to 1.0)))
         assertTrue(r.picks.isEmpty())

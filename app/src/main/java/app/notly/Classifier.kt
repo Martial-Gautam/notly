@@ -128,7 +128,9 @@ class Classifier(val taxonomy: Taxonomy, val lexicon: Lexicon) {
                 node = next.first
             }
             val sub = taxonomy.subtree(top).flatMap { votes[it].orEmpty() }
-            val evidence = meaningful >= MIN_WORDS || sub.any { it.strong }
+            // Two independent signals on one category (AI + word list) also count, so short captions can file.
+            val agree = taxonomy.subtree(top).any { id -> votes[id].orEmpty().let { v -> v.any { it.source == "ai" } && v.any { it.source == "lexicon" } } }
+            val evidence = meaningful >= MIN_WORDS || sub.any { it.strong } || agree
             val state = if (score >= ASSIGN && evidence) "assigned" else "suggested"
             return Pick(node, score, sub.maxBy { it.w }.source, state)
         }
