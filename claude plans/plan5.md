@@ -1,4 +1,4 @@
-# Plan 5: transcribe and read Reels (download → extract → delete)
+# Plan 5: read Instagram Reels, posts and carousels (download → extract → delete)
 
 Owner's call (2026-12-06): personal use, so download the Reel video, pull out what
 it says and shows, then delete the file. Automatic, inside the app, fast.
@@ -61,6 +61,16 @@ New `ReelMediaWorker` in the existing WorkManager chain, after a Reel is saved
    bar is usually met).
 5. Delete the file in `finally`.
 
+### Posts and carousels (owner, 2026-12-06)
+
+The same `/p/<shortcode>` media JSON covers single-image posts and carousels
+(`carousel_media[]`, each with `image_versions2` or `video_versions`). Per slide:
+images → ML Kit OCR on the phone (no AI service); video slides → audio → `/transcribe`.
+Caption and top comments as above. Slide texts are stored in slide order. Cap: 10 slides.
+No new AI service anywhere: OCR is on-device, transcription and sorting use the
+Workers AI / Groq already in place. Skipped: describing photos with no text in them
+(would need a vision model); add if text-free photo posts turn out to matter.
+
 ## Step 2: settings and copy
 
 Settings › "Read Reels' audio and on-screen text" (off by default). Privacy page line.
@@ -71,5 +81,6 @@ Item detail shows "Transcript" only when one exists (acceptance #10).
 - [x] Step 0 results written here (route, timings, Hindi quality)
 - [x] Worker tests for `/transcribe` (auth, cap, size limit, the 3 measured Reels): 31/31; live check matches
 - [ ] Unit test: extracted transcript feeds the classifier and search
+- [ ] On the phone: share a carousel → each slide's text appears, in order
 - [ ] On the phone: share a Reel → transcript + OCR text appear within ~30 s,
       cache folder empty afterwards
