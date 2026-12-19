@@ -28,6 +28,14 @@ object Backend {
     private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
     fun aiOn(c: Context) = configured() && prefs(c).getBoolean("ai_sorting", true)
     fun setAiOn(c: Context, on: Boolean) = prefs(c).edit().putBoolean("ai_sorting", on).apply()
+    /** Plan 5: personal-use setting, off by default (Instagram's terms forbid downloading). */
+    fun reelsOn(c: Context) = prefs(c).getBoolean("read_reels", false)
+    fun setReelsOn(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("read_reels", on).apply()
+        if (on) WorkManager.getInstance(c).enqueueUniqueWork("reels-backfill", ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<ReelBackfillWorker>().setInputData(workDataOf("before" to System.currentTimeMillis()))
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED)).build())
+    }
     // Only phones that connected Telegram or took the bookmarklet poll the inbox: keeps everyone inside the free tier.
     private fun inboxUsed(c: Context) = prefs(c).getBoolean("inbox_used", false)
     private fun useInbox(c: Context) { prefs(c).edit().putBoolean("inbox_used", true).apply(); schedule(c) }
@@ -52,17 +60,21 @@ object Backend {
 
     @Synchronized private fun saveToken(c: Context): String { token(c); return prefs(c).getString("save_token", null)!! }
 
-    private fun call(c: Context, path: String, body: JSONObject? = null, again: Boolean = true): JSONObject {
+    private fun call(c: Context, path: String, body: JSONObject? = null, again: Boolean = true, raw: okhttp3.RequestBody? = null): JSONObject {
         val t = token(c)
         val req = Request.Builder().url(url!! + path).header("Authorization", "Bearer $t")
-        if (body != null) req.post(body.toString().toRequestBody(JSON_TYPE))
+        (raw ?: body?.toString()?.toRequestBody(JSON_TYPE))?.let { req.post(it) }
         return try { send(req.build()) } catch (e: HttpError) {
             // The server no longer knows this token (database reset): register again, once.
             if (e.code != 401 || !again) throw e
             forget(c, t)
-            call(c, path, body, false)
+            call(c, path, body, false, raw)
         }
     }
+
+    /** Whisper on the server. "" when the clip is music only (the server's filter). Nothing is stored there. */
+    fun transcribe(c: Context, audio: ByteArray): String =
+        call(c, "/transcribe", raw = audio.toRequestBody("audio/mp4".toMediaType())).optString("text")
 
     /** Raw videos.list JSON, fetched with the server's key. */
     fun youtube(c: Context, videoId: String): JSONObject = call(c, "/youtube?id=$videoId")

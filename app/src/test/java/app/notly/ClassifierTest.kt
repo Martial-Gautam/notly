@@ -33,6 +33,14 @@ class ClassifierTest {
         assertEquals(listOf("ent.movies"), assigned(s))
     }
 
+    /** Plan 5: a Reel's caption says nothing; its transcript (stored as extracted text) carries the topic. */
+    @Test fun reelTranscriptSortsAThinCaption() {
+        val caption = "must watch 🔥 https://www.instagram.com/reel/C1a2B3c4D5e/"
+        val transcript = "In this deep learning tutorial we build a neural network in PyTorch, train it on a dataset and look at gradient descent step by step."
+        assertTrue(assigned(Classifier.Signals(texts = listOf(caption))).isEmpty())
+        assertEquals("tech.ai.ml", assigned(Classifier.Signals(texts = listOf(caption, transcript))).first())
+    }
+
     @Test fun thinReelStaysUnsorted() {
         val s = Classifier.Signals(texts = listOf("wait for it 😂 https://www.instagram.com/reel/C1a2B3c4D5e/"))
         val r = clf.classify(s)

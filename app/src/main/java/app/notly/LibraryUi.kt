@@ -421,7 +421,7 @@ fun DetailScreen(id: String, onBack: () -> Unit, onDeleted: () -> Unit) {
             it.originalText?.takeIf { t -> t != it.originalUrl && t != it.title }?.let { t -> Section("Shared text", null, t) }
             // Provenance on every piece of text: where it came from, never presented as more than it is.
             contents.filter { x -> x.sourceType !in setOf("title", "yt_category", "yt_tags", "yt_channel", "ai_votes", "ai_tags") }.forEach { x ->
-                Section(when (x.sourceType) { "ocr" -> "Text in the screenshot"; "description" -> "Description"; "caption" -> "Caption"; "body" -> "Page text"; else -> x.sourceType.replace('_', ' ').replaceFirstChar(Char::uppercase) },
+                Section(when (x.sourceType) { "ocr" -> if (it.platform == "image") "Text in the screenshot" else "Text on screen"; "description" -> "Description"; "caption" -> "Caption"; "body" -> "Page text"; else -> x.sourceType.replace('_', ' ').replaceFirstChar(Char::uppercase) },
                     x.origin, x.content.take(1500))
             }
             Spacer(Modifier.height(24.dp))

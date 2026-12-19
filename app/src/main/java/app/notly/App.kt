@@ -70,6 +70,7 @@ object Pipeline {
             when (platform) {
                 in NEEDS_FETCH -> add(step(ExtractWorker::class.java, true))
                 "image" -> add(step(OcrWorker::class.java, false)) // OCR is on-device
+                "instagram" -> if (Backend.reelsOn(c)) add(step(ReelWorker::class.java, true)) // before AI: the page caption helps it
             }
             if (Backend.aiOn(c)) add(step(AiWorker::class.java, true))
         }

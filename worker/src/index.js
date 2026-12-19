@@ -336,7 +336,9 @@ async function instagramLink(env, dev) {
 }
 
 /** Shape of an event without its words, so `wrangler tail` shows the payload format but never people's captions. */
-const shape = (raw) => { try { return JSON.stringify(JSON.parse(raw), (k, v) => (typeof v === "string" && k !== "type" && k !== "object" ? `<${v.length}>` : v)); } catch { return "unparsable"; } };
+// A url keeps only its host: a signed media link is itself an access token.
+const urlHost = (v) => { try { return `<${new URL(v).host}>`; } catch { return `<${v.length}>`; } };
+const shape = (raw) => { try { return JSON.stringify(JSON.parse(raw), (k, v) => (typeof v !== "string" || k === "type" || k === "object" ? v : k === "url" || k === "link" ? urlHost(v) : `<${v.length}>`)); } catch { return "unparsable"; } };
 
 /**
  * ASSUMED payload (Instagram API with Instagram Login, `messages` webhook), unverified until the spike:
@@ -389,6 +391,27 @@ export async function instagramEvents(body, env) {
   }
 }
 
+/**
+ * Plan 5 DM check (temporary, remove once answered): what does a shared Reel's payload.url serve?
+ * Logs host, status, content-type and size only; one byte is requested and nothing is kept.
+ */
+async function probeMedia(body) {
+  try { // never let the probe cost Meta its 200
+    const arr = (v) => (Array.isArray(v) ? v : []);
+    const atts = arr(body?.entry).flatMap((e) => [...arr(e?.messaging), ...arr(e?.changes).map((c) => c?.value)])
+      .flatMap((ev) => arr(ev?.message?.attachments));
+    for (const a of atts.slice(0, 3)) {
+      const url = a?.payload?.url;
+      if (typeof url !== "string" || !url.startsWith("https://")) continue;
+      try {
+        const r = await fetch(url, { headers: { Range: "bytes=0-0" }, redirect: "follow", signal: AbortSignal.timeout(3000) });
+        console.log("ig media probe", a.type, new URL(url).host, "→", new URL(r.url).host, r.status, r.headers.get("content-type"), r.headers.get("content-range") ?? r.headers.get("content-length"));
+        await r.body?.cancel();
+      } catch (e) { console.log("ig media probe failed", a.type, e.name); } // name only: a message could carry the URL
+    }
+  } catch (e) { console.log("ig media probe skipped", e.name); }
+}
+
 // ---------- Instagram webhook: verify, check signature, then parse ----------
 function igVerify(url, env) {
   const ok = url.searchParams.get("hub.mode") === "subscribe" && safeEqual(url.searchParams.get("hub.verify_token") || "", env.IG_VERIFY_TOKEN);
@@ -403,6 +426,7 @@ async function igEvent(req, env) {
   console.log("ig event", shape(raw)); // spike: `wrangler tail` shows the format, never the words
   let body;
   try { body = JSON.parse(raw); } catch { return new Response("ok"); } // unparsable: retrying won't help
+  await probeMedia(body); // plan 5 DM check, temporary
   await instagramEvents(body, env); // a database error throws → 500 → Meta redelivers; the inbox dedupes
   return new Response("ok");
 }

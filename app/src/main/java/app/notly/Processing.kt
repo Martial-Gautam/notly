@@ -24,7 +24,7 @@ private const val MAX_BODY = 2L * 1024 * 1024
 private const val MAX_TEXT = 20_000
 private const val MAX_ATTEMPTS = 5
 private val EXTRACT_TYPES = listOf("title", "description", "article_text", "yt_category", "yt_tags", "yt_channel")
-private val SEARCH_TYPES = setOf("title", "description", "caption", "article_text", "ocr", "transcript")
+private val SEARCH_TYPES = setOf("title", "description", "caption", "article_text", "ocr", "transcript", "comments")
 
 /** Workers never return failure(): that would cancel the re-index after it. Failures live in processing_jobs. */
 class IndexWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
@@ -104,7 +104,9 @@ object Indexer {
                     "done" -> "ready"
                     else -> "partial"
                 }
-                else -> "partial" // instagram: URL only
+                // Never "saved": pendingIds() would re-fetch every Reel on each app open and trip Instagram's anonymous limit.
+                "instagram" -> if (dao.job(id, "media")?.status == "done") "ready" else "partial"
+                else -> "partial"
             }
             if (status != item.status) dao.setStatus(id, status)
             dao.setClassified(id, clf.lexicon.version, key)
@@ -136,7 +138,7 @@ object Indexer {
             .distinctBy { app.classifier.taxonomy.top(it) }.take(3)
     }
 
-    private val TEXT_TYPES = setOf("description", "caption", "article_text", "ocr", "transcript")
+    private val TEXT_TYPES = setOf("description", "caption", "article_text", "ocr", "transcript", "comments")
 }
 
 class ExtractWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {

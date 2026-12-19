@@ -41,11 +41,54 @@ If no logged-out route works, stop and report; don't add login-based scraping.
   compression ≤ 2.0, ≥ 3 words) blanks both music Reels, keeps the speech one;
   voice-activity filter made it worse ("Thank you."), so it's off.
 
+**Re-check 2026-12-19 (before step 1):** a desktop-UA GET of `/p/<shortcode>/` for all
+3 Reels returned a ~624 KB shell with `data-sjs` blocks but **no** `xig_polaris_media`
+or `video_versions`. yt-dlp may send other headers; running it with traffic logging
+was blocked by Claude Code's permission check. **The route is unconfirmed until a
+real page with media data is seen**; the parser is written to the shape above and
+untested against a live page.
+
 **Chosen route:** the app does yt-dlp's fallback itself (one page load per Reel,
 desktop UA, logged out). Expect it to break when Instagram changes the page; the item
 then simply keeps its caption, and yt-dlp's changelog shows what to change.
 
 ## Step 1: phone pipeline (only if step 0 passes)
+
+Progress 2026-12-19: coded in `Reels.kt` (`Reels.parse` walks every embedded JSON blob
+for the media object; `ReelWorker` runs before the AI vote, job stage `media`),
+`Backend.transcribe`, setting `read_reels`, Indexer status (instagram → `ready` when
+`media` is done, never `saved`, so app opens don't re-fetch Reels). Audio stays in
+memory; only the video for frame grabs touches the cache dir, deleted in `finally`.
+Only share-sheet / linked saves (`ig:<shortcode>`) are read: DM saves that arrived
+without a link (`igm:…`) have no shortcode and keep their caption.
+Back-fill (2026-12-19): turning the setting on starts `ReelBackfillWorker` for linked
+Reels saved before that moment (later saves get `ReelWorker`, so no page loads twice):
+no `media` job or a `blocked` one, newest first, ≤50 per run, 3 s apart. Login wall,
+final 429 and the error route write `blocked` (retried by the next back-fill, not
+lost); two blocked in a row stop the run. Other failures write `failed`, so it never
+loops. A run replaces only the text types it produced. No AI re-vote for back-filled items.
+
+Failure reasons are now distinct in `processing_jobs.last_error`: `error route: post
+unavailable to logged-out visitors` / `no media JSON in page` / login wall / HTTP code.
+
+### Root-cause status (2026-12-19, systematic debugging)
+
+1. **Page route.** `/p/<sc>/` and `/p/<sc>/embed/captioned/` both return HTTP 200 with
+   Instagram's error route (`PolarisErrorRoot`, `pageID: httpErrorPage`,
+   `failure_reason: null`) for all 3 spike Reels. Two hypotheses, not yet split:
+   (a) the 3 Reels are no longer public; (b) Instagram refuses logged-out views from
+   this laptop (IP or client fingerprint). Test: open one link in a private window;
+   then the phone run (other network, other HTTP client) is the real answer.
+2. **DM Reels.** Root cause found in our Worker, not Instagram: `instagramEvents` keeps
+   `payload.url` only when it's an `instagram.com` link, so a DM'd Reel arrives as its
+   caption alone. Meta's docs: the webhook carries "only the URL for the shared media",
+   without saying what kind. If it's a media file (likely a CDN link), DM saves can be
+   read through the official API with no page scraping at all. Check: Worker logs the
+   link's host and what it serves (`probeMedia`, temporary) during one live test DM.
+   If confirmed: inbox column `media_url` (migration 0003 + schema.sql), the phone
+   downloads at sync time (link expiry unknown), copies the audio track out with
+   `MediaExtractor`/`MediaMuxer` (no re-encode, fits the 4 MB limit) for `/transcribe`,
+   OCRs frames, deletes both files.
 
 New `ReelMediaWorker` in the existing WorkManager chain, after a Reel is saved
 (share sheet or DM inbox), on Wi-Fi or mobile data per a setting:
@@ -80,7 +123,8 @@ Item detail shows "Transcript" only when one exists (acceptance #10).
 
 - [x] Step 0 results written here (route, timings, Hindi quality)
 - [x] Worker tests for `/transcribe` (auth, cap, size limit, the 3 measured Reels): 31/31; live check matches
-- [ ] Unit test: extracted transcript feeds the classifier and search
+- [x] Unit test: transcript text sorts a thin caption (`ClassifierTest.reelTranscriptSortsAThinCaption`)
+- [ ] Parser checked against a real logged-out page with media data (blocked, see re-check)
 - [ ] On the phone: share a carousel → each slide's text appears, in order
 - [ ] On the phone: share a Reel → transcript + OCR text appear within ~30 s,
       cache folder empty afterwards

@@ -208,6 +208,11 @@ interface ItemDao {
     @Query("SELECT id FROM saved_items WHERE status = 'saved' AND deleted_at IS NULL")
     suspend fun pendingIds(): List<String>
 
+    /** Linked Reels and posts saved before :before, never read or last blocked by Instagram: the back-fill's queue, newest first. */
+    @Query("""SELECT id FROM saved_items WHERE platform = 'instagram' AND canonical_key LIKE 'ig:%' AND deleted_at IS NULL AND created_at < :before
+              AND id NOT IN (SELECT item_id FROM processing_jobs WHERE stage = 'media' AND status != 'blocked') ORDER BY created_at DESC LIMIT :limit""")
+    suspend fun unreadReels(before: Long, limit: Int): List<String>
+
     // Targeted updates, never whole-row writes from workers: a hint typed meanwhile must survive.
     @Query("UPDATE saved_items SET status = :status WHERE id = :id")
     suspend fun setStatus(id: String, status: String)

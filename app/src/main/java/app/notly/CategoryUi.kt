@@ -232,6 +232,7 @@ private fun ServerSettings() {
     val c = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var ai by remember { mutableStateOf(Backend.aiOn(c)) }
+    var reels by remember { mutableStateOf(Backend.reelsOn(c)) }
     var status by remember { mutableStateOf<String?>(null) }
     fun attempt(block: suspend () -> Unit) = scope.launch {
         status = null
@@ -248,6 +249,18 @@ private fun ServerSettings() {
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(ai, null)
+    }
+    HorizontalDivider()
+    Row(
+        Modifier.fillMaxWidth().toggleable(reels, role = Role.Switch) { reels = it; Backend.setReelsOn(c, it) },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Read Reels and posts", style = MaterialTheme.typography.titleMedium)
+            Text("Notly opens each public Instagram Reel or post you save, reads its audio, on-screen text and top comments, then deletes the file. Audio goes to Notly's server to be written out; on-screen text is read on your phone. For personal use: Instagram's terms forbid downloading.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(reels, null)
     }
     HorizontalDivider()
     InstagramSettings()

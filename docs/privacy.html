@@ -16,6 +16,7 @@
 <ul>
   <li><b>AI sorting</b> (you can turn it off in Settings): an item's title, caption, description and your hint. The server asks Groq, or Cloudflare Workers AI as a backup, to suggest a category, and keeps nothing afterwards. Groq is used with Zero Data Retention.</li>
   <li><b>Chat</b>: your question plus the titles, captions and descriptions of the items that match it, sent to the same AI services and not stored.</li>
+  <li><b>Reading Reels</b> (off unless you turn it on in Settings): the audio of a public Reel you saved, sent to be written out by Cloudflare Workers AI (Whisper). Nothing is stored; the audio and video files are deleted from your phone as soon as they've been read. Text on screen is read on your phone.</li>
   <li><b>YouTube details</b>: the video's ID, looked up with the YouTube Data API.</li>
   <li><b>Saving from Instagram, Telegram or your computer</b>: the message or link you send is held on the server until your phone collects it, and for at most 30 days. For Instagram, we keep your Instagram account ID so your Reels reach your phone.</li>
   <li><b>Your install</b>: a random token (stored only as a hash) and daily usage counts, which are deleted the next day.</li>
